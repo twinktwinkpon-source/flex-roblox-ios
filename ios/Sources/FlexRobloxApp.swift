@@ -12,7 +12,7 @@ struct FlexRobloxApp: App {
 
 struct RootView: View {
     @State private var tab = 0
-    let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "https://patterns-shoes-tiles-banners.trycloudflare.com")!
+    let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31:8091")!
 
     var body: some View {
         TabView(selection: $tab) {
