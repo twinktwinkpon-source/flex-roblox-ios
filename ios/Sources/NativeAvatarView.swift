@@ -77,6 +77,7 @@ final class AvatarStore: ObservableObject {
         do {
             try await client.remove(asset.id)
             worn.removeAll { $0.id == asset.id }
+            OutfitFeed.shared.bump()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             say("Снял \(asset.name)")
         } catch {

@@ -373,6 +373,7 @@ final class MarketStore: ObservableObject {
         do {
             try await client.wear(item.id)
             worn.insert(item.id)
+            OutfitFeed.shared.bump()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             say("Надел \(item.name)")
             if let fresh = try? await client.worn() { worn = fresh }
@@ -389,6 +390,7 @@ final class MarketStore: ObservableObject {
         do {
             try await client.remove(item.id)
             worn.remove(item.id)
+            OutfitFeed.shared.bump()
             say("Снял \(item.name)")
             if let fresh = try? await client.worn() { worn = fresh }
         } catch {

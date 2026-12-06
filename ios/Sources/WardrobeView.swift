@@ -104,15 +104,18 @@ final class WardrobeStore: ObservableObject {
         do {
             if entry.worn {
                 try await client.remove(entry.id)
+                OutfitFeed.shared.bump()
                 say("Снял \(entry.name)")
             } else if entry.owned {
                 try await client.wear(entry.id)
+                OutfitFeed.shared.bump()
                 say("Надел \(entry.name)")
             } else {
                 if let price = entry.price, price > 0 {
                     try await client.buy(entry.id, price: price)
                 }
                 try await client.wear(entry.id)
+                OutfitFeed.shared.bump()
                 say("Купил и надел \(entry.name)")
             }
             await load()
