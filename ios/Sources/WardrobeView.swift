@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Entry
 
@@ -97,6 +98,12 @@ final class WardrobeStore: ObservableObject {
         loading = false
     }
 
+    /// The sheet reads the freshest copy of an item: `toggle` reloads the wardrobe, so the
+    /// entry captured when the sheet opened would keep showing the old worn state.
+    func entry(id: Int) -> WardrobeEntry? {
+        ownedItems.first { $0.id == id } ?? shopItems.first { $0.id == id }
+    }
+
     func toggle(_ entry: WardrobeEntry) async {
         guard busyID == nil else { return }
         busyID = entry.id
@@ -144,6 +151,7 @@ struct WardrobeView: View {
     let base: URL
     @StateObject private var store: WardrobeStore
     @Binding var filter: String
+    @State private var selected: WardrobeEntry?
 
     private let accent = Color(red: 0.0, green: 0.64, blue: 1.0)
     private let cardBG = Color(white: 0.12)
@@ -234,6 +242,17 @@ struct WardrobeView: View {
             }
             .navigationBarHidden(true)
             .task { await store.load() }
+            .sheet(item: $selected) { entry in
+                WardrobeItemSheet(
+                    store: store,
+                    id: entry.id,
+                    fallback: entry,
+                    base: base,
+                    accent: accent,
+                    card: cardBG
+                )
+                .preferredColorScheme(.dark)
+            }
         }
     }
 
@@ -306,7 +325,8 @@ struct WardrobeView: View {
                                 GridItem(.flexible(), spacing: 10)], spacing: 14) {
                 ForEach(items) { item in
                     Button {
-                        Task { await store.toggle(item) }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        selected = item
                     } label: {
                         WardrobeCell(entry: item, busy: store.busyID == item.id, accent: accent, card: cardBG)
                     }
@@ -412,5 +432,304 @@ struct WardrobeCell: View {
         let f = NumberFormatter()
         f.numberStyle = .decimal
         return f.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}
+
+// MARK: - Item screen
+
+/// One item, opened from a wardrobe tile — the native equivalent of Roblox's asset page:
+/// big render, slot, price, and one primary action. A grid tap used to equip (or buy) straight
+/// away; Roblox itself never spends Robux on a single tap, so the tile now opens this page.
+struct WardrobeItemSheet: View {
+    @ObservedObject var store: WardrobeStore
+    let id: Int
+    let fallback: WardrobeEntry
+    let base: URL
+    let accent: Color
+    let card: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmBuy = false
+
+    private let screenBG = Color(red: 0.106, green: 0.114, blue: 0.125)
+    private let buyGreen = Color(red: 0.0, green: 0.69, blue: 0.44)
+
+    private var item: WardrobeEntry { store.entry(id: id) ?? fallback }
+    private var busy: Bool { store.busyID == id }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            screenBG.ignoresSafeArea()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    hero
+                    titleBlock
+                    priceRow
+                    detailRow
+                    footnoteIfNeeded
+                    Color.clear.frame(height: 96)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 44)
+            }
+
+            closeButton
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
+        .alert("Купить «\(item.name)»?", isPresented: $confirmBuy) {
+            Button("Отмена", role: .cancel) {}
+            Button("Купить") {
+                let snapshot = item
+                Task { await store.toggle(snapshot) }
+            }
+        } message: {
+            Text("Спишется \(Fmt.robux(item.price ?? 0)) R$. Покупка идёт через зеркало: Robux уменьшатся, но предмет может не появиться в инвентаре.")
+        }
+    }
+
+    // MARK: Hero
+
+    private var hero: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 22).fill(card.opacity(0.6))
+
+            RadialGradient(colors: [accent.opacity(0.20), .clear],
+                           center: .center, startRadius: 10, endRadius: 210)
+
+            if let url = item.imageURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFit().padding(26)
+                    case .failure:
+                        artPlaceholder
+                    default:
+                        ProgressView().tint(.white.opacity(0.4))
+                    }
+                }
+            } else {
+                artPlaceholder
+            }
+        }
+        .frame(height: 300)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22)
+                .stroke(Color.white.opacity(0.06), lineWidth: 1)
+        )
+        .overlay(alignment: .topLeading) {
+            if item.limited {
+                Text("LIMITED")
+                    .font(.system(size: 9, weight: .heavy))
+                    .kerning(0.4)
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(Color(red: 0.98, green: 0.55, blue: 0.1))
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .padding(12)
+            }
+        }
+    }
+
+    private var artPlaceholder: some View {
+        Image(systemName: "shippingbox")
+            .font(.system(size: 44))
+            .foregroundColor(.white.opacity(0.22))
+    }
+
+    // MARK: Text
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.name)
+                .font(.system(size: 24, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                pill(slotTitle, fg: .white.opacity(0.75))
+
+                if item.worn {
+                    pill("Надето", fg: accent, bg: accent.opacity(0.20))
+                } else if item.owned {
+                    pill("В инвентаре", fg: .white.opacity(0.75))
+                } else {
+                    pill("Не куплено", fg: .white.opacity(0.6))
+                }
+            }
+        }
+    }
+
+    private var priceRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "dollarsign.circle.fill")
+                .font(.system(size: 16))
+                .foregroundColor(buyGreen)
+
+            if let price = item.price, price > 0 {
+                Text(Fmt.robux(price))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                    .monospacedDigit()
+                Text("R$")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.45))
+            } else {
+                Text(item.owned ? "Получено бесплатно" : "Цена не указана")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var detailRow: some View {
+        HStack(spacing: 10) {
+            smallStat("Слот", slotTitle)
+            smallStat("Тип", item.owned ? "Инвентарь" : "Каталог")
+            smallStat("3D", item.id == 21070012 ? "Есть" : "Нет")
+        }
+    }
+
+    @ViewBuilder
+    private var footnoteIfNeeded: some View {
+        if !item.owned && !item.worn {
+            Text("Покупка идёт через зеркало: Robux списываются, а предмет держится надетым только в этой сессии — зеркало не отдаёт ассеты в инвентарь.")
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.38))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Chrome
+
+    private var closeButton: some View {
+        HStack {
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .background(Color.white.opacity(0.10))
+                    .foregroundColor(.white)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+    }
+
+    private var actionBar: some View {
+        VStack(spacing: 8) {
+            Button {
+                primary()
+            } label: {
+                ZStack {
+                    Text(primaryTitle)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .opacity(busy ? 0 : 1)
+
+                    if busy {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(primaryBG)
+                .foregroundColor(primaryFG)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+
+            Text(item.worn ? "Надето через зеркало — снимается той же кнопкой."
+                           : "Один тап — только выбор действия, Robux не списываются автоматически.")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.35))
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(screenBG.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var primaryTitle: String {
+        if item.worn { return "Снять" }
+        if item.owned { return "Надеть" }
+        if let price = item.price, price > 0 { return "Купить · \(Fmt.robux(price)) R$" }
+        return "Купить"
+    }
+
+    private var primaryBG: Color {
+        if item.worn { return Color.white.opacity(0.92) }
+        if item.owned { return accent }
+        return buyGreen
+    }
+
+    private var primaryFG: Color {
+        item.worn ? Color(white: 0.10) : .white
+    }
+
+    private var slotTitle: String {
+        switch item.slot {
+        case "hat": return "Голова"
+        case "face": return "Лицо"
+        case "back": return "Спина"
+        case "gear": return "Gear"
+        case "shirt", "jacket", "sweater": return "Торс"
+        case "pants", "shorts": return "Ноги"
+        case "shoes": return "Обувь"
+        case "hair": return "Волосы"
+        case "": return item.owned ? "Инвентарь" : "Каталог"
+        default: return item.slot.capitalized
+        }
+    }
+
+    // MARK: Actions
+
+    private func primary() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if !item.owned && !item.worn {
+            confirmBuy = true
+            return
+        }
+        let snapshot = item
+        Task { await store.toggle(snapshot) }
+    }
+
+    private func pill(_ text: String, fg: Color, bg: Color = Color.white.opacity(0.10)) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(bg)
+            .foregroundColor(fg)
+            .clipShape(Capsule())
+    }
+
+    private func smallStat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.4))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 9)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 }
