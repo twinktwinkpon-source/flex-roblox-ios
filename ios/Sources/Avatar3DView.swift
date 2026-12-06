@@ -206,8 +206,10 @@ final class Avatar3DLoader: ObservableObject {
         camera.zNear = 0.05
         camera.zFar = 400
 
-        // avatar3d.json records the thumbnail camera behind the rig (the site shot the back),
-        // so mirror its Z offset around the bounding box to put the avatar's face forward.
+        // avatar3d.json carries Roblox's own thumbnail camera. The rig is exported in Roblox's
+        // avatar-3d frame (feet at -Z) and the model we serve is no longer turned 180°, so the
+        // recorded camera already sits on the face side — use it as-is. Mirroring it here, as an
+        // earlier build did to compensate for the rotated rig, now shows the back of the hood.
         let center = SCNVector3(Float((config.aabb.min.x + config.aabb.max.x) / 2),
                                 Float((config.aabb.min.y + config.aabb.max.y) / 2),
                                 Float((config.aabb.min.z + config.aabb.max.z) / 2))
@@ -217,9 +219,7 @@ final class Avatar3DLoader: ObservableObject {
 
         let camNode = SCNNode()
         camNode.camera = camera
-        camNode.position = SCNVector3(recordedX,
-                                      recordedY,
-                                      center.z - (recordedZ - center.z))
+        camNode.position = SCNVector3(recordedX, recordedY, recordedZ)
         scene.rootNode.addChildNode(camNode)
         camNode.look(at: center)
 
