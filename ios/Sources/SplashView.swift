@@ -42,7 +42,7 @@ struct SplashOverlay: View {
                 }
                 .frame(width: 140, height: 3)
             }
-            .offset(y: markSize / 2 + 40 + (wordmarkIn ? 0 : 8))
+            .offset(y: markSize / 2 + 56 + (wordmarkIn ? 0 : 8))
             .opacity(wordmarkIn && !fadingOut ? 1 : 0)
         }
         // The static launch screen lays the mark out on the whole screen, not inside the safe
