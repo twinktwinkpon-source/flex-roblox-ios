@@ -150,7 +150,11 @@ struct NativeAvatarView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
             }
-            .refreshable { await store.load() }
+            .refreshable {
+                await store.load()
+                OutfitFeed.shared.bump()
+                await Avatar3DStore.shared.syncIfNeeded()
+            }
 
             if let toast = store.toast {
                 VStack {

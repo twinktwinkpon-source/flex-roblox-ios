@@ -183,17 +183,18 @@ final class Avatar3DStore: ObservableObject {
     @Published private(set) var scene: SCNScene?
     @Published private(set) var error: String?
     @Published private(set) var syncing = false
+    /// Bumped every time the rig is re-dressed. The host view keys on it so a hidden part
+    /// is actually repainted: SCNView with `isPlaying = false` does not redraw itself.
+    @Published private(set) var revision = 0
 
     /// Materials the baked rig models itself, mapped to the asset that must be worn for
-    /// them to appear. Everything else the account wears on the head arrives as a sprite.
+    /// them to appear. Anything the mesh does not model simply has no 3D counterpart —
+    /// it still shows up in the "Сейчас надето" grid, and the app never draws a sticker
+    /// over the rig pretending to be a hat.
     private let modeled: [String: Int] = ["Dominus": 21070012]
-    /// Slots that make sense as a billboard over the head.
-    private let spriteSlots: Set<String> = ["Hat", "HairAccessory"]
 
     private var base: URL?
     private var materialNodes: [String: SCNNode] = [:]
-    private var spriteRoot: SCNNode?
-    private var headNode: SCNNode?
     private var running = false
     private var syncedVersion = -1
 
@@ -235,14 +236,6 @@ final class Avatar3DStore: ObservableObject {
             dress(built, config: config)
 
             materialNodes = nodes
-            headNode = nodes["BodySkin"] ?? nodes.first(where: { $0.key.lowercased().contains("head") })?.value
-
-            spriteRoot?.removeFromParentNode()
-            let sprites = SCNNode()
-            sprites.name = "sprites"
-            built.rootNode.addChildNode(sprites)
-            spriteRoot = sprites
-
             base = url
             scene = built
             syncedVersion = -1
@@ -265,140 +258,36 @@ final class Avatar3DStore: ObservableObject {
         syncing = true
         defer { syncing = false }
 
-        let snap = await wornSnapshot(base: base)
-        await apply(worn: snap.ids, meta: snap.meta, base: base)
-    }
-
-    private struct WornMeta: Decodable {
-        let name: String?
-        let assetTypeName: String?
-    }
-
-    private struct WornFile: Decodable {
-        let ids: [Int]
-        let meta: [String: WornMeta]?
-
-        enum CodingKeys: String, CodingKey { case ids, meta }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            ids = (try? c.decode([Int].self, forKey: .ids)) ?? []
-            meta = try? c.decode([String: WornMeta].self, forKey: .meta)
+        let ids = await wornIDs(base: base)
+        for (material, assetID) in modeled {
+            materialNodes[material]?.isHidden = !ids.contains(assetID)
         }
+        revision &+= 1
     }
 
-    private func wornSnapshot(base: URL) async -> (ids: Set<Int>, meta: [String: WornMeta]) {
-        guard let url = URL(string: "/larp/worn.json", relativeTo: base) else { return ([], [:]) }
+    private func wornIDs(base: URL) async -> Set<Int> {
+        struct WornFile: Decodable {
+            let ids: [Int]
+
+            enum CodingKeys: String, CodingKey { case ids }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                ids = (try? c.decode([Int].self, forKey: .ids)) ?? []
+            }
+        }
+
+        guard let url = URL(string: "/larp/worn.json", relativeTo: base) else { return [] }
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
         req.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0),
               let file = try? JSONDecoder().decode(WornFile.self, from: data)
-        else { return ([], [:]) }
-        return (Set(file.ids), file.meta ?? [:])
+        else { return [] }
+        return Set(file.ids)
     }
 
-    @MainActor
-    private func apply(worn: Set<Int>, meta: [String: WornMeta], base: URL) async {
-        // 1. Parts the mesh already models are simply shown or hidden.
-        for (material, assetID) in modeled {
-            materialNodes[material]?.isHidden = !worn.contains(assetID)
-        }
-
-        // 2. Anything else worn on the head becomes a sprite hanging over the head.
-        var wanted: [Int] = []
-        for id in worn {
-            if modeled.values.contains(id) { continue }
-            guard let slot = meta[String(id)]?.assetTypeName, spriteSlots.contains(slot) else { continue }
-            wanted.append(id)
-        }
-        wanted.sort()
-
-        guard let root = spriteRoot else { return }
-        root.childNodes.forEach { $0.removeFromParentNode() }
-        guard !wanted.isEmpty else { return }
-
-        let images = await spriteImages(ids: wanted, base: base)
-        guard !images.isEmpty else { return }
-        root.childNodes.forEach { $0.removeFromParentNode() }
-
-        let head = headBounds()
-        var index = 0
-        for id in wanted {
-            guard let image = images[id] else { continue }
-            root.addChildNode(spriteNode(image: image, head: head, index: index))
-            index += 1
-        }
-    }
-
-    /// Head box taken from the rig itself, so the sprite sits on the head whatever the
-    /// model's scale is.
-    private func headBounds() -> (min: SCNVector3, max: SCNVector3) {
-        if let head = headNode {
-            let box = head.boundingBox
-            if box.max.x > box.min.x, box.max.y > box.min.y { return (box.min, box.max) }
-        }
-        guard let scene = scene else {
-            return (SCNVector3(-0.6, 104, -0.6), SCNVector3(0.6, 105.2, 0.6))
-        }
-        let box = scene.rootNode.boundingBox
-        let height = box.max.y - box.min.y
-        return (SCNVector3(-0.6, box.max.y - height * 0.20, -0.6),
-                SCNVector3(0.6, box.max.y - height * 0.05, 0.6))
-    }
-
-    private func spriteNode(image: UIImage, head: (min: SCNVector3, max: SCNVector3), index: Int) -> SCNNode {
-        let width = CGFloat(head.max.x - head.min.x) * 1.9
-        let side = max(width, 0.8)
-        let plane = SCNPlane(width: side, height: side)
-
-        let material = SCNMaterial()
-        material.diffuse.contents = image
-        material.diffuse.mipFilter = .linear
-        material.lightingModel = .constant
-        material.isDoubleSided = true
-        material.writesToDepthBuffer = false
-        material.transparencyMode = .aOne
-        plane.materials = [material]
-
-        let node = SCNNode(geometry: plane)
-        node.name = "sprite-\(index)"
-        let cx = (head.min.x + head.max.x) / 2
-        let cz = (head.min.z + head.max.z) / 2
-        let lift = Float(side) * 0.30
-        node.position = SCNVector3(cx, head.max.y + lift, cz)
-        node.constraints = [SCNBillboardConstraint()]
-        node.renderingOrder = 90 + index
-        return node
-    }
-
-    private func spriteImages(ids: [Int], base: URL) async -> [Int: UIImage] {
-        guard !ids.isEmpty else { return [:] }
-        let list = ids.prefix(20).map(String.init).joined(separator: ",")
-        guard let url = URL(string: "/rbxthumb/v1/assets?assetIds=\(list)&size=420x420&format=Png", relativeTo: base) else {
-            return [:]
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 20
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0),
-              let page = try? JSONDecoder().decode(ThumbResponse.self, from: data)
-        else { return [:] }
-
-        var out: [Int: UIImage] = [:]
-        for entry in page.data {
-            guard let src = URL(string: entry.imageUrl) else { continue }
-            var imgReq = URLRequest(url: src)
-            imgReq.timeoutInterval = 20
-            if let (raw, response) = try? await URLSession.shared.data(for: imgReq),
-               (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0),
-               let image = UIImage(data: raw) {
-                out[entry.targetId] = image
-            }
-        }
-        return out
-    }
 
     // MARK: Scene dressing
 
@@ -538,6 +427,7 @@ struct Avatar3DView: View {
 
             if let scene = store.scene {
                 AvatarSceneView(scene: scene)
+                    .id(store.revision)
 
                 if store.syncing {
                     VStack {
