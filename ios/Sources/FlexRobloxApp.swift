@@ -16,7 +16,7 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            MirrorWebView(url: base.appendingPathComponent("charts"))
+            NativeHomeView(base: base) { tab = 4 }
                 .tabItem { Label("Home", systemImage: "house.fill") }
                 .tag(0)
 

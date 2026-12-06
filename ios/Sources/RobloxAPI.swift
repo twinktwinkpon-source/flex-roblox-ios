@@ -68,6 +68,21 @@ struct ThumbEntry: Decodable {
     let imageUrl: String
 }
 
+/// One row of `/rbxthumb/v1/games/multiget/thumbnails`: the game's universe id plus the
+/// screenshots it has (the same shape Roblox's discover feed uses for 16:9 covers).
+struct GameThumbEntry: Decodable {
+    let universeId: Int
+    let thumbnails: [GameThumb]?
+}
+
+struct GameThumb: Decodable {
+    let imageUrl: String?
+}
+
+struct GameThumbResponse: Decodable {
+    let data: [GameThumbEntry]
+}
+
 struct ThumbResponse: Decodable {
     let data: [ThumbEntry]
 }
@@ -177,5 +192,29 @@ final class RobloxClient: @unchecked Sendable {
         if let result = try? JSONDecoder().decode(PurchaseResult.self, from: data) {
             if result.purchased == false { throw RobloxError.notWearable }
         }
+    }
+
+    // MARK: - Discover feed
+
+    /// 16:9 covers for the given universes. Roblox's own discover feed asks the same
+    /// endpoint; the mirror passes it through, so the art is the real one.
+    func gameCovers(_ universeIDs: [Int], count: Int = 1) async throws -> [Int: [URL]] {
+        guard !universeIDs.isEmpty else { return [:] }
+        let list = universeIDs.prefix(30).map(String.init).joined(separator: ",")
+        let path = "/rbxthumb/v1/games/multiget/thumbnails?universeIds=\(list)&size=768x432&format=Png&countPerUniverse=\(count)"
+        let data = try await send(try request(path, method: "GET"))
+        let page = try JSONDecoder().decode(GameThumbResponse.self, from: data)
+        var map: [Int: [URL]] = [:]
+        for entry in page.data {
+            let urls = (entry.thumbnails ?? []).compactMap { $0.imageUrl }.compactMap { URL(string: $0) }
+            if !urls.isEmpty { map[entry.universeId] = urls }
+        }
+        return map
+    }
+
+    func balance() async throws -> Double {
+        struct Payload: Decodable { let robux: Double }
+        let data = try await send(try request("/larp/balance", method: "GET"))
+        return try JSONDecoder().decode(Payload.self, from: data).robux
     }
 }
