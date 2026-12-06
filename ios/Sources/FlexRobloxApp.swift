@@ -8,6 +8,12 @@ struct FlexRobloxApp: App {
         // until the appearance proxy is set. Opaque bar, dark, always — the way the Roblox
         // app's own tab bar looks.
         FlexRobloxApp.applyTabBarAppearance()
+
+        // Catalog pages pull 30 covers at a time; AsyncImage goes through URLSession.shared,
+        // which uses URLCache.shared. Without this every screen re-downloads the same art.
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024,
+                                   diskCapacity: 512 * 1024 * 1024,
+                                   diskPath: "flex-image-cache")
     }
 
     var body: some Scene {
@@ -52,9 +58,20 @@ struct FlexRobloxApp: App {
 struct RootView: View {
     @State private var tab = 0
     @State private var wardrobeFilter = "Все"
+    @State private var splashDone = false
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
     var body: some View {
+        ZStack {
+            tabs
+            if !splashDone {
+                SplashOverlay { splashDone = true }
+                    .zIndex(10)
+            }
+        }
+    }
+
+    private var tabs: some View {
         TabView(selection: $tab) {
             NativeHomeView(base: base) { tab = 4 }
                 .tabItem { Label("Главная", systemImage: "house.fill") }
