@@ -16,35 +16,38 @@ struct SplashOverlay: View {
 
     var body: some View {
         ZStack {
-            bed.ignoresSafeArea()
+            bed
 
-            VStack(spacing: 22) {
-                Image("LaunchLogo")
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: markSize, height: markSize)
-                    .scaleEffect(fadingOut ? 1.06 : 1.0)
+            // The static launch screen centres the mark, so it must not move here either:
+            // the wordmark and the rule live at a fixed offset below it instead of sharing
+            // a VStack, which would push the mark up by half the group's height.
+            Image("LaunchLogo")
+                .resizable()
+                .interpolation(.high)
+                .frame(width: markSize, height: markSize)
+                .scaleEffect(fadingOut ? 1.06 : 1.0)
+                .opacity(fadingOut ? 0 : 1)
 
-                VStack(spacing: 18) {
-                    Text("Roblox")
-                        .font(.system(size: 34, weight: .heavy, design: .rounded))
-                        .foregroundColor(.white)
-                        .opacity(wordmarkIn ? 1 : 0)
-                        .offset(y: wordmarkIn ? 0 : 8)
+            VStack(spacing: 18) {
+                Text("Roblox")
+                    .font(.system(size: 34, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
 
-                    // 140 pt rule, filled with the app accent — the same blue as the tab bar tint.
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.12))
-                        Capsule()
-                            .fill(Color(red: 0.0, green: 0.64, blue: 1.0))
-                            .frame(width: 140 * barProgress)
-                    }
-                    .frame(width: 140, height: 3)
-                    .opacity(wordmarkIn ? 1 : 0)
+                // 140 pt rule, filled with the app accent — the same blue as the tab bar tint.
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(Color(red: 0.0, green: 0.64, blue: 1.0))
+                        .frame(width: 140 * barProgress)
                 }
+                .frame(width: 140, height: 3)
             }
-            .opacity(fadingOut ? 0 : 1)
+            .offset(y: markSize / 2 + 40 + (wordmarkIn ? 0 : 8))
+            .opacity(wordmarkIn && !fadingOut ? 1 : 0)
         }
+        // The static launch screen lays the mark out on the whole screen, not inside the safe
+        // area, so this overlay must do the same or the mark jumps ~12 pt on hand-off.
+        .ignoresSafeArea()
         .task {
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
             await step(after: reduceMotion ? 0.05 : 0.18) {
