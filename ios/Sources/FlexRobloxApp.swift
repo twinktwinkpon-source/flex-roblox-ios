@@ -24,7 +24,7 @@ struct RootView: View {
                 .tabItem { Label("Marketplace", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
 
-            MirrorWebView(url: base.appendingPathComponent("users/1/profile"))
+            MirrorWebView(url: base.appendingPathComponent("users/11934909547/profile"))
                 .tabItem { Label("Avatar", systemImage: "person.crop.circle") }
                 .tag(2)
 
