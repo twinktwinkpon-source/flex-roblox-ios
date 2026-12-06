@@ -140,7 +140,7 @@ final class WardrobeStore: ObservableObject {
 struct WardrobeView: View {
     let base: URL
     @StateObject private var store: WardrobeStore
-    @State private var filter = "Все"
+    @Binding var filter: String
 
     private let accent = Color(red: 0.0, green: 0.64, blue: 1.0)
     private let cardBG = Color(white: 0.12)
@@ -165,8 +165,9 @@ struct WardrobeView: View {
         Category("Gear", ["gear"])
     ]
 
-    init(base: URL) {
+    init(base: URL, filter: Binding<String> = .constant("Все")) {
         self.base = base
+        _filter = filter
         _store = StateObject(wrappedValue: WardrobeStore(base: base))
     }
 

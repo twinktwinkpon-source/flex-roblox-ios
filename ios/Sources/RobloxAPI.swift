@@ -98,6 +98,24 @@ struct PurchaseResult: Decodable {
     let purchaseResult: String?
 }
 
+/// `/rbxusers/v1/users/<id>` as the mirror proxies it.
+struct UserProfile: Decodable {
+    let id: Int
+    let name: String
+    let displayName: String
+    let created: String?
+
+    enum CodingKeys: String, CodingKey { case id, name, displayName, created }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(Int.self, forKey: .id)) ?? 0
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Roblox"
+        displayName = (try? c.decode(String.self, forKey: .displayName)) ?? name
+        created = try? c.decode(String.self, forKey: .created)
+    }
+}
+
 // MARK: - Client
 
 enum RobloxError: LocalizedError {
@@ -222,5 +240,11 @@ final class RobloxClient: @unchecked Sendable {
         struct Payload: Decodable { let robux: Double }
         let data = try await send(try request("/larp/balance", method: "GET"))
         return try JSONDecoder().decode(Payload.self, from: data).robux
+    }
+
+    /// The account behind the mirror. Used by the avatar tab header.
+    func profile() async throws -> UserProfile {
+        let data = try await send(try request("/rbxusers/v1/users/\(userID)", method: "GET"))
+        return try JSONDecoder().decode(UserProfile.self, from: data)
     }
 }
