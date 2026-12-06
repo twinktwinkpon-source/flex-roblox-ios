@@ -1,13 +1,16 @@
 import SwiftUI
 
-/// Native wallet + item shop. Reads the same catalogue the mirror serves and keeps the balance
-/// on-device, so the client can set any number and buy any limited.
+/// Native wallet + item shop. The catalogue and the balance both come from the mirror, so this tab
+/// shows the same 99B+ number as the site header and a purchase here lands in the same ledger the
+/// web pages read. The editable field stays, it just no longer survives a refresh.
 struct WalletView: View {
     let base: URL
-    @AppStorage("flex.robux") private var robux: Double = 250_000
-    @AppStorage("flex.editing") private var editing: String = "250000"
+    @AppStorage("flex.robux") private var robux: Double = 0
+    @AppStorage("flex.editing") private var editing: String = ""
     @State private var items: [Item] = []
     @State private var owned: [Int] = []
+
+    private let userId = "11934909547"
 
     struct Item: Decodable, Identifiable {
         let id: Int
@@ -49,10 +52,7 @@ struct WalletView: View {
                                     .font(.caption2).foregroundColor(.secondary)
 
                                 Button(owned.contains(item.id) ? "Owned" : "Buy") {
-                                    guard !owned.contains(item.id), robux >= Double(item.price) else { return }
-                                    robux -= Double(item.price)
-                                    owned.append(item.id)
-                                    UserDefaults.standard.set(owned, forKey: "flex.owned")
+                                    buy(item)
                                 }
                                 .font(.caption.bold())
                                 .frame(maxWidth: .infinity)
@@ -81,11 +81,41 @@ struct WalletView: View {
 
     private func load() async {
         owned = UserDefaults.standard.array(forKey: "flex.owned") as? [Int] ?? []
+        await refreshBalance()
         guard let url = URL(string: "/larp-api/catalog", relativeTo: base) else { return }
         guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
         struct Payload: Decodable { let items: [Item] }
         if let payload = try? JSONDecoder().decode(Payload.self, from: data) {
             items = payload.items
         }
+    }
+
+    /// The mirror answers the currency call with the FLEX ledger balance (the same number the web
+    /// header abbreviates to "99B+"), so the tab never disagrees with the site.
+    private func refreshBalance() async {
+        guard let url = URL(string: "/rbxeconomy/v1/users/\(userId)/currency", relativeTo: base) else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+        struct Payload: Decodable { let robux: Double }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
+        robux = payload.robux
+        editing = String(Int(payload.robux))
+    }
+
+    private func buy(_ item: Item) {
+        guard !owned.contains(item.id), robux >= Double(item.price),
+              let url = URL(string: "/rbxapi/marketplace-sales/v1/item/\(item.id)/purchase-item", relativeTo: base)
+        else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["assetId": item.id, "expectedPrice": item.price])
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+            DispatchQueue.main.async {
+                if !owned.contains(item.id) { owned.append(item.id) }
+                UserDefaults.standard.set(owned, forKey: "flex.owned")
+                Task { await refreshBalance() }
+            }
+        }.resume()
     }
 }
