@@ -149,20 +149,23 @@ final class Avatar3DLoader: ObservableObject {
         camera.zNear = 0.05
         camera.zFar = 400
 
+        // The mirror records the thumbnail camera behind the rig (the site shot the back),
+        // so mirror its Z offset around the bounding box to face the wardrobe camera forward.
+        let center = SCNVector3(Float((config.aabb.min.x + config.aabb.max.x) / 2),
+                                Float((config.aabb.min.y + config.aabb.max.y) / 2),
+                                Float((config.aabb.min.z + config.aabb.max.z) / 2))
+
+        let recordedX = Float(config.camera.position.x)
+        let recordedY = Float(config.camera.position.y)
+        let recordedZ = Float(config.camera.position.z)
+
         let camNode = SCNNode()
         camNode.camera = camera
-        camNode.position = SCNVector3(Float(config.camera.position.x),
-                                      Float(config.camera.position.y),
-                                      Float(config.camera.position.z))
+        camNode.position = SCNVector3(center.x + (recordedX - center.x),
+                                      center.y + (recordedY - center.y),
+                                      center.z - (recordedZ - center.z))
         scene.rootNode.addChildNode(camNode)
-
-        let dir = SCNVector3(Float(config.camera.direction.x),
-                             Float(config.camera.direction.y),
-                             Float(config.camera.direction.z))
-        let target = SCNVector3(camNode.position.x + dir.x * 6,
-                                camNode.position.y + dir.y * 6,
-                                camNode.position.z + dir.z * 6)
-        camNode.look(at: target)
+        camNode.look(at: center)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()

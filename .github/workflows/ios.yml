@@ -24,12 +24,32 @@ jobs:
       - name: Build (no signing)
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild -project FlexRoblox.xcodeproj -scheme FlexRoblox \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log
+
+      # A failing compile is invisible on a public repo (Actions logs need auth),
+      # so ship the tail of the log as a release asset to read it from anywhere.
+      - name: Publish compiler errors
+        if: failure()
+        run: |
+          tail -n 400 ios/build.log > build-errors.txt || true
+          echo "--- errors ---"
+          grep -E "error:" build-errors.txt | head -40 || true
+
+      - name: Release failure log
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-errors-${{ github.run_number }}
+          name: FlexRoblox build ${{ github.run_number }} failed
+          body: "xcodebuild output tail for a failed build."
+          files: build-errors.txt
 
       - name: Package IPA
+        if: success()
         run: |
           mkdir -p Payload
           cp -R ios/build/Build/Products/Release-iphoneos/FlexRoblox.app Payload/
@@ -37,12 +57,14 @@ jobs:
           ls -lh FlexRoblox.ipa
 
       - name: Upload IPA
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: FlexRoblox-ipa
           path: FlexRoblox.ipa
 
       - name: Publish release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
