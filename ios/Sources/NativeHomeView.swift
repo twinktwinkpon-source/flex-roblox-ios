@@ -227,7 +227,7 @@ struct NativeHomeView: View {
                     Image(systemName: "dollarsign.circle.fill")
                         .font(.system(size: 15))
                         .foregroundColor(Color(red: 0.0, green: 0.69, blue: 0.44))
-                    Text(store.robux.map { Fmt.robux($0) } ?? "—")
+                    Text(store.robux.map { $0 >= 1_000_000 ? Fmt.compact($0) : Fmt.robux($0) } ?? "—")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .monospacedDigit()
