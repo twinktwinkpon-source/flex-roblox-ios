@@ -147,6 +147,7 @@ final class HomeStore: ObservableObject {
 struct NativeHomeView: View {
     let base: URL
     var openRobux: () -> Void = {}
+    var openProfile: () -> Void = {}
 
     @StateObject private var store: HomeStore
     @State private var query = ""
@@ -159,9 +160,10 @@ struct NativeHomeView: View {
     private let card = Color(red: 0.141, green: 0.149, blue: 0.161)
     private let accent = Color(red: 0.0, green: 0.64, blue: 1.0)
 
-    init(base: URL, openRobux: @escaping () -> Void = {}) {
+    init(base: URL, openRobux: @escaping () -> Void = {}, openProfile: @escaping () -> Void = {}) {
         self.base = base
         self.openRobux = openRobux
+        self.openProfile = openProfile
         _store = StateObject(wrappedValue: HomeStore(base: base))
     }
 
@@ -215,7 +217,7 @@ struct NativeHomeView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .center, spacing: 10) {
             Text("Главная")
                 .font(.system(size: 30, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
@@ -236,6 +238,14 @@ struct NativeHomeView: View {
                 .padding(.vertical, 7)
                 .background(Color.white.opacity(0.08))
                 .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                openProfile()
+            } label: {
+                ProfileAvatarButton(base: base, size: 32)
             }
             .buttonStyle(.plain)
         }

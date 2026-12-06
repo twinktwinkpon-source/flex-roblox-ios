@@ -59,6 +59,7 @@ struct RootView: View {
     @State private var tab = 0
     @State private var wardrobeFilter = "Все"
     @State private var splashDone = false
+    @State private var showProfile = false
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
     var body: some View {
@@ -69,11 +70,34 @@ struct RootView: View {
                     .zIndex(10)
             }
         }
+        .fullScreenCover(isPresented: $showProfile) {
+            ProfileView(
+                base: base,
+                openWardrobe: { category in
+                    wardrobeFilter = category
+                    tab = 3
+                    showProfile = false
+                },
+                openMarket: {
+                    tab = 1
+                    showProfile = false
+                },
+                openRobux: {
+                    tab = 4
+                    showProfile = false
+                },
+                openAvatar: {
+                    tab = 2
+                    showProfile = false
+                }
+            )
+            .preferredColorScheme(.dark)
+        }
     }
 
     private var tabs: some View {
         TabView(selection: $tab) {
-            NativeHomeView(base: base) { tab = 4 }
+            NativeHomeView(base: base, openRobux: { tab = 4 }, openProfile: { showProfile = true })
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
 
@@ -88,7 +112,8 @@ struct RootView: View {
                     tab = 3
                 },
                 openMarket: { tab = 1 },
-                openRobux: { tab = 4 }
+                openRobux: { tab = 4 },
+                openProfile: { showProfile = true }
             )
             .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
             .tag(2)

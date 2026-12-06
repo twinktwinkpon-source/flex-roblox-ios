@@ -206,8 +206,12 @@ struct UserProfile: Decodable {
     let name: String
     let displayName: String
     let created: String?
+    let about: String?
+    let verified: Bool
 
-    enum CodingKeys: String, CodingKey { case id, name, displayName, created }
+    enum CodingKeys: String, CodingKey {
+        case id, name, displayName, created, description, hasVerifiedBadge
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -215,7 +219,46 @@ struct UserProfile: Decodable {
         name = (try? c.decode(String.self, forKey: .name)) ?? "Roblox"
         displayName = (try? c.decode(String.self, forKey: .displayName)) ?? name
         created = try? c.decode(String.self, forKey: .created)
+        about = try? c.decode(String.self, forKey: .description)
+        verified = (try? c.decode(Bool.self, forKey: .hasVerifiedBadge)) ?? false
     }
+}
+
+/// One row of `/rbxbadges/v1/users/<id>/badges`. The icon is a *image asset* id, so it
+/// resolves through the same `/rbxthumb/v1/assets` call as the wardrobe art.
+struct BadgeEntry: Decodable, Identifiable {
+    let id: Int
+    let name: String
+    let iconImageId: Int?
+    let awardedCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, displayName, iconImageId, statistics
+    }
+
+    enum StatKeys: String, CodingKey { case awardedCount }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(Int.self, forKey: .id)) ?? 0
+        let display = try? c.decode(String.self, forKey: .displayName)
+        let plain = try? c.decode(String.self, forKey: .name)
+        name = display ?? plain ?? "Badge \(id)"
+        iconImageId = try? c.decode(Int.self, forKey: .iconImageId)
+        if let stats = try? c.nestedContainer(keyedBy: StatKeys.self, forKey: .statistics) {
+            awardedCount = try? stats.decode(Int.self, forKey: .awardedCount)
+        } else {
+            awardedCount = nil
+        }
+    }
+}
+
+struct BadgePage: Decodable {
+    let data: [BadgeEntry]
+}
+
+struct FriendsCount: Decodable {
+    let count: Int
 }
 
 // MARK: - Client
@@ -364,5 +407,17 @@ final class RobloxClient: @unchecked Sendable {
     func profile() async throws -> UserProfile {
         let data = try await send(try request("/rbxusers/v1/users/\(userID)", method: "GET"))
         return try JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    /// Friends total for the profile stat row (the mirror proxies Roblox's own counter).
+    func friendsCount() async throws -> Int {
+        let data = try await send(try request("/rbxfriends/v1/users/\(userID)/friends/count", method: "GET"))
+        return try JSONDecoder().decode(FriendsCount.self, from: data).count
+    }
+
+    /// Earned badges, newest first — the profile's achievement strip.
+    func badges(limit: Int = 12) async throws -> [BadgeEntry] {
+        let data = try await send(try request("/rbxbadges/v1/users/\(userID)/badges?limit=\(limit)", method: "GET"))
+        return try JSONDecoder().decode(BadgePage.self, from: data).data
     }
 }

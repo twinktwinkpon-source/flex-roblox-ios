@@ -110,6 +110,7 @@ struct NativeAvatarView: View {
     var openWardrobe: (String) -> Void = { _ in }
     var openMarket: () -> Void = {}
     var openRobux: () -> Void = {}
+    var openProfile: () -> Void = {}
 
     @StateObject private var store: AvatarStore
     @State private var selected: WornAsset?
@@ -125,12 +126,14 @@ struct NativeAvatarView: View {
         base: URL,
         openWardrobe: @escaping (String) -> Void = { _ in },
         openMarket: @escaping () -> Void = {},
-        openRobux: @escaping () -> Void = {}
+        openRobux: @escaping () -> Void = {},
+        openProfile: @escaping () -> Void = {}
     ) {
         self.base = base
         self.openWardrobe = openWardrobe
         self.openMarket = openMarket
         self.openRobux = openRobux
+        self.openProfile = openProfile
         _store = StateObject(wrappedValue: AvatarStore(base: base))
     }
 
@@ -186,7 +189,15 @@ struct NativeAvatarView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 10) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                openProfile()
+            } label: {
+                ProfileAvatarButton(base: base, size: 32)
+            }
+            .buttonStyle(.plain)
+
             Text("Аватар")
                 .font(.system(size: 28, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
@@ -288,7 +299,8 @@ struct NativeAvatarView: View {
     // MARK: Quick actions
 
     private var quickActions: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            quickAction("Профиль", "person.text.rectangle.fill") { openProfile() }
             quickAction("Гардероб", "tshirt.fill") { openWardrobe("Все") }
             quickAction("Каталог", "bag.fill") { openMarket() }
             quickAction("Мой ID", "doc.on.doc.fill") { store.copyID() }
