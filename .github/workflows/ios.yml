@@ -28,6 +28,7 @@ jobs:
           xcodebuild -project FlexRoblox.xcodeproj -scheme FlexRoblox \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log
 
       # A failing compile is invisible on a public repo (Actions logs need auth),
