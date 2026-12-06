@@ -7,6 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     DEVELOPMENT_TEAM: ""
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 targets:
   FlexRoblox:
     type: application
@@ -19,7 +20,8 @@ targets:
         CFBundleDisplayName: Roblox
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "9"
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBG
         UIStatusBarStyle: UIStatusBarStyleLightContent
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
