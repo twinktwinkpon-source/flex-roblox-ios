@@ -1,0 +1,181 @@
+import Foundation
+
+// MARK: - Models
+
+struct CatalogItem: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let type: String
+    let slot: String
+    let price: Int
+    let limited: Bool
+    let image: String
+    let creator: String
+
+    enum CodingKeys: String, CodingKey { case id, name, type, slot, price, limited, image, creator }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Asset \(id)"
+        type = (try? c.decode(String.self, forKey: .type)) ?? ""
+        slot = (try? c.decode(String.self, forKey: .slot)) ?? ""
+        price = (try? c.decode(Int.self, forKey: .price)) ?? 0
+        limited = (try? c.decode(Bool.self, forKey: .limited)) ?? false
+        image = (try? c.decode(String.self, forKey: .image)) ?? ""
+        creator = (try? c.decode(String.self, forKey: .creator)) ?? "Roblox"
+    }
+}
+
+struct CatalogResponse: Decodable {
+    let items: [CatalogItem]
+}
+
+struct WornResponse: Decodable {
+    let ids: [Int]
+
+    enum CodingKeys: String, CodingKey { case ids }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ids = (try? c.decode([Int].self, forKey: .ids)) ?? []
+    }
+}
+
+struct InventoryEntry: Decodable, Identifiable, Hashable {
+    let assetId: Int
+    let name: String
+    let recentAveragePrice: Int?
+
+    var id: Int { assetId }
+
+    enum CodingKeys: String, CodingKey { case assetId, name, recentAveragePrice }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        assetId = try c.decode(Int.self, forKey: .assetId)
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Asset \(assetId)"
+        recentAveragePrice = try? c.decode(Int.self, forKey: .recentAveragePrice)
+    }
+}
+
+struct InventoryResponse: Decodable {
+    let data: [InventoryEntry]
+}
+
+struct ThumbEntry: Decodable {
+    let targetId: Int
+    let imageUrl: String
+}
+
+struct ThumbResponse: Decodable {
+    let data: [ThumbEntry]
+}
+
+struct PurchaseResult: Decodable {
+    let purchased: Bool?
+    let purchaseResult: String?
+}
+
+// MARK: - Client
+
+enum RobloxError: LocalizedError {
+    case badURL
+    case status(Int)
+    case notWearable
+
+    var errorDescription: String? {
+        switch self {
+        case .badURL: return "Кривой адрес зеркала"
+        case .status(let code): return "Зеркало ответило \(code)"
+        case .notWearable: return "Этот предмет зеркало не даёт надеть"
+        }
+    }
+}
+
+/// Thin client over the mirrored roblox.com API. Reads go to the mirror's own
+/// convenience endpoints, writes go through the legacy avatar API that the
+/// mirror already implements (it is what rewrites worn.json).
+final class RobloxClient: @unchecked Sendable {
+    let base: URL
+    let userID: Int
+
+    init(base: URL, userID: Int = 11_934_909_547) {
+        self.base = base
+        self.userID = userID
+    }
+
+    private func url(_ path: String) -> URL? {
+        URL(string: path, relativeTo: base)
+    }
+
+    private func request(_ path: String, method: String, json: [String: Any]? = nil) throws -> URLRequest {
+        guard let u = url(path) else { throw RobloxError.badURL }
+        var req = URLRequest(url: u)
+        req.httpMethod = method
+        req.timeoutInterval = 25
+        req.setValue("flex-ios/1.0", forHTTPHeaderField: "user-agent")
+        req.setValue("application/json", forHTTPHeaderField: "accept")
+        if let json = json {
+            req.setValue("application/json", forHTTPHeaderField: "content-type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: json)
+        }
+        return req
+    }
+
+    private func send(_ req: URLRequest) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw RobloxError.status(code) }
+        return data
+    }
+
+    func catalog() async throws -> [CatalogItem] {
+        let data = try await send(try request("/larp-api/catalog", method: "GET"))
+        return try JSONDecoder().decode(CatalogResponse.self, from: data).items
+    }
+
+    func worn() async throws -> Set<Int> {
+        let data = try await send(try request("/larp/worn.json", method: "GET"))
+        return Set(try JSONDecoder().decode(WornResponse.self, from: data).ids)
+    }
+
+    func inventory() async throws -> [InventoryEntry] {
+        let path = "/rbxinventory/v1/users/\(userID)/assets/collectibles?limit=100&sortOrder=Asc"
+        let data = try await send(try request(path, method: "GET"))
+        return try JSONDecoder().decode(InventoryResponse.self, from: data).data
+    }
+
+    func thumbs(for ids: [Int]) async throws -> [Int: URL] {
+        guard !ids.isEmpty else { return [:] }
+        let list = ids.prefix(80).map(String.init).joined(separator: ",")
+        let path = "/rbxthumb/v1/assets?assetIds=\(list)&size=420x420&format=Png"
+        let data = try await send(try request(path, method: "GET"))
+        let page = try JSONDecoder().decode(ThumbResponse.self, from: data)
+        var map: [Int: URL] = [:]
+        for entry in page.data {
+            if let u = URL(string: entry.imageUrl) { map[entry.targetId] = u }
+        }
+        return map
+    }
+
+    func wear(_ assetID: Int) async throws {
+        _ = try await send(try request("/rbxavatar/v1/avatar/assets/\(assetID)/wear", method: "POST", json: [:]))
+    }
+
+    func remove(_ assetID: Int) async throws {
+        _ = try await send(try request("/rbxavatar/v1/avatar/assets/\(assetID)/remove", method: "POST", json: [:]))
+    }
+
+    func buy(_ assetID: Int, price: Int) async throws {
+        let body: [String: Any] = [
+            "expectedCurrency": 1,
+            "expectedPrice": price,
+            "expectedSellerId": 1
+        ]
+        let data = try await send(try request("/rbxeconomy/v1/purchases/products/\(assetID)", method: "POST", json: body))
+        if let result = try? JSONDecoder().decode(PurchaseResult.self, from: data) {
+            if result.purchased == false { throw RobloxError.notWearable }
+        }
+    }
+}

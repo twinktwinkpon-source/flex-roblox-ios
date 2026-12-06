@@ -28,9 +28,13 @@ struct RootView: View {
                 .tabItem { Label("Avatar", systemImage: "person.crop.circle") }
                 .tag(2)
 
+            WardrobeView(base: base)
+                .tabItem { Label("Гардероб", systemImage: "tshirt.fill") }
+                .tag(3)
+
             WalletView(base: base)
                 .tabItem { Label("Robux", systemImage: "dollarsign.circle.fill") }
-                .tag(3)
+                .tag(4)
         }
         .accentColor(Color(red: 0.0, green: 0.64, blue: 1.0))
     }
