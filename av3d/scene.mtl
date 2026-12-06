@@ -5,9 +5,9 @@ Ks 0.0 0.0 0.0
 d 1
 Ns 0
 
-map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Ka https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_Kd https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_d https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
 
 newmtl BodyCloth
 Ka 0.4314 0.6000 0.7922
@@ -16,9 +16,9 @@ Ks 0.0 0.0 0.0
 d 1
 Ns 0
 
-map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Ka https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_Kd https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_d https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
 
 newmtl BodyWhite
 Ka 0.9490 0.9529 0.9529
@@ -27,9 +27,9 @@ Ks 0.0 0.0 0.0
 d 1
 Ns 0
 
-map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
-map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Ka https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_Kd https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
+map_d https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/body.png
 
 newmtl Dominus
 Ka 1.0000 1.0000 1.0000
@@ -38,7 +38,7 @@ Ks 0.0 0.0 0.0
 d 1
 Ns 0
 
-map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
-map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
-map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
+map_Ka https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/dom.png
+map_Kd https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/dom.png
+map_d https://cdn.jsdelivr.net/gh/twinktwinkpon-source/flex-roblox-ios@82019ad/av3d/dom.png
 
