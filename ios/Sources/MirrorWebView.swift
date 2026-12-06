@@ -16,6 +16,12 @@ struct MirrorWebView: UIViewRepresentable {
         config.defaultWebpagePreferences = prefs
 
         let web = WKWebView(frame: .zero, configuration: config)
+        // Roblox serves a stripped mobile page ("Open Roblox app") to phone browsers; ask for the
+        // desktop build instead so the real editor renders inside the app.
+        web.customUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        web.configuration.applicationNameForUserAgent = "Chrome/122.0.0.0"
+        web.scrollView.minimumZoomScale = 0.45
+        web.scrollView.maximumZoomScale = 2.0
         web.allowsBackForwardNavigationGestures = true
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.isOpaque = false
