@@ -98,6 +98,108 @@ struct PurchaseResult: Decodable {
     let purchaseResult: String?
 }
 
+// MARK: - Live catalog
+
+/// One row of `/rbxcatalog/v1/search/items/details`. The mirror passes Roblox's own
+/// catalog search through, so these are real marketplace items with real prices,
+/// creators and favourites — not the 14 baked into `/larp-api/catalog`.
+struct SearchItem: Decodable, Hashable {
+    let id: Int
+    let name: String
+    let assetType: Int?
+    let itemType: String
+    let price: Int
+    let resale: Int
+    let favorites: Int
+    let creator: String
+    let blurb: String
+    let quantity: Int
+    let restrictions: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, assetType, itemType, price, lowestResalePrice
+        case description, favoriteCount, creatorName, totalQuantity, itemRestrictions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Asset \(id)"
+        assetType = try? c.decode(Int.self, forKey: .assetType)
+        itemType = (try? c.decode(String.self, forKey: .itemType)) ?? "Asset"
+        price = (try? c.decode(Int.self, forKey: .price)) ?? 0
+        resale = (try? c.decode(Int.self, forKey: .lowestResalePrice)) ?? 0
+        favorites = (try? c.decode(Int.self, forKey: .favoriteCount)) ?? 0
+        creator = (try? c.decode(String.self, forKey: .creatorName)) ?? "Roblox"
+        blurb = (try? c.decode(String.self, forKey: .description)) ?? ""
+        quantity = (try? c.decode(Int.self, forKey: .totalQuantity)) ?? 0
+        restrictions = (try? c.decode([String].self, forKey: .itemRestrictions)) ?? []
+    }
+
+    /// Collectibles report a stock quantity; the restriction list covers the rest.
+    var isLimited: Bool {
+        if quantity > 0 { return true }
+        return restrictions.contains { r in
+            let low = r.lowercased()
+            return low.contains("collectible") || low.contains("limited")
+        }
+    }
+}
+
+struct CatalogPage: Decodable {
+    let data: [SearchItem]
+    let nextPageCursor: String?
+
+    enum CodingKeys: String, CodingKey { case data, nextPageCursor }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        data = (try? c.decode([SearchItem].self, forKey: .data)) ?? []
+        nextPageCursor = try? c.decode(String.self, forKey: .nextPageCursor)
+    }
+}
+
+/// The knobs `/rbxcatalog/v1/search/items/details` accepts through the mirror.
+/// `limit` must be 10, 28 or 30 — anything else is a 400.
+struct CatalogQuery: Equatable {
+    var category: Int?
+    var subcategory: Int?
+    var keyword: String = ""
+    var sortType: Int = 0
+    /// 1 = everything, 2 = collectibles only. Nil leaves the filter off.
+    var salesTypeFilter: Int?
+    var minPrice: Int?
+    var maxPrice: Int?
+    var cursor: String?
+    var limit: Int = 30
+
+    var path: String {
+        var parts = ["Limit=\(limit)"]
+        if let category { parts.append("Category=\(category)") }
+        if let subcategory { parts.append("Subcategory=\(subcategory)") }
+        if let salesTypeFilter { parts.append("salesTypeFilter=\(salesTypeFilter)") }
+        if sortType != 0 { parts.append("SortType=\(sortType)") }
+        if let minPrice { parts.append("MinPrice=\(minPrice)") }
+        if let maxPrice { parts.append("MaxPrice=\(maxPrice)") }
+
+        let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kw.isEmpty {
+            // `.urlQueryAllowed` keeps `&` and `+`, which would split the query — strip them.
+            let banned = CharacterSet(charactersIn: "&+=?#%")
+            let enc = kw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(banned)) ?? kw
+            parts.append("Keyword=\(enc)")
+        }
+
+        if let cursor, !cursor.isEmpty {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-."))
+            let enc = cursor.addingPercentEncoding(withAllowedCharacters: allowed) ?? cursor
+            parts.append("Cursor=\(enc)")
+        }
+
+        return "/rbxcatalog/v1/search/items/details?" + parts.joined(separator: "&")
+    }
+}
+
 /// `/rbxusers/v1/users/<id>` as the mirror proxies it.
 struct UserProfile: Decodable {
     let id: Int
@@ -204,6 +306,12 @@ final class RobloxClient: @unchecked Sendable {
 
     func remove(_ assetID: Int) async throws {
         _ = try await send(try request("/rbxavatar/v1/avatar/assets/\(assetID)/remove", method: "POST", json: [:]))
+    }
+
+    /// Live catalog search — Roblox's own endpoint, passed through the mirror.
+    func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        let data = try await send(try request(query.path, method: "GET"))
+        return try JSONDecoder().decode(CatalogPage.self, from: data)
     }
 
     func buy(_ assetID: Int, price: Int) async throws {
