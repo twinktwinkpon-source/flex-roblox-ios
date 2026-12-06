@@ -55,11 +55,13 @@ struct FlexRobloxApp: App {
     }
 }
 
+/// The app is a shell around Roblox's own web app. Home, Marketplace, Avatar and Profile are the
+/// real roblox.com surfaces served by the mirror — repainting them natively was rejected: the point
+/// is the genuine interface, not an imitation. Only Robux stays native, because no mirror route
+/// serves it (`POST /larp/balance` is the only way to change the number).
 struct RootView: View {
     @State private var tab = 0
-    @State private var wardrobeFilter = "Все"
     @State private var splashDone = false
-    @State private var showProfile = false
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
     var body: some View {
@@ -70,62 +72,46 @@ struct RootView: View {
                     .zIndex(10)
             }
         }
-        .fullScreenCover(isPresented: $showProfile) {
-            ProfileView(
-                base: base,
-                openWardrobe: { category in
-                    wardrobeFilter = category
-                    tab = 3
-                    showProfile = false
-                },
-                openMarket: {
-                    tab = 1
-                    showProfile = false
-                },
-                openRobux: {
-                    tab = 4
-                    showProfile = false
-                },
-                openAvatar: {
-                    tab = 2
-                    showProfile = false
-                }
-            )
-            .preferredColorScheme(.dark)
-        }
+        .background(Color.black)
     }
 
     private var tabs: some View {
         TabView(selection: $tab) {
-            NativeHomeView(base: base, openRobux: { tab = 4 }, openProfile: { showProfile = true })
+            page("home")
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
 
-            NativeMarketplaceView(base: base) { tab = 4 }
+            page("catalog")
                 .tabItem { Label("Каталог", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
 
-            NativeAvatarView(
-                base: base,
-                openWardrobe: { category in
-                    wardrobeFilter = category
-                    tab = 3
-                },
-                openMarket: { tab = 1 },
-                openRobux: { tab = 4 },
-                openProfile: { showProfile = true }
-            )
-            .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
-            .tag(2)
+            page("my/avatar")
+                .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
+                .tag(2)
 
-            WardrobeView(base: base, filter: $wardrobeFilter)
-                .tabItem { Label("Гардероб", systemImage: "tshirt.fill") }
+            // /users/profile is a session redirect: the mirror answers it with the signed-in
+            // account's own profile, so the route never has to know the user id.
+            page("users/profile")
+                .tabItem { Label("Профиль", systemImage: "person.crop.square") }
                 .tag(3)
 
             WalletView(base: base)
-                .tabItem { Label("Robux", systemImage: "dollarsign.circle.fill") }
+                .tabItem {
+                    Label {
+                        Text("Robux")
+                    } icon: {
+                        Image(uiImage: TabIcon.robux()).renderingMode(.template)
+                    }
+                }
                 .tag(4)
         }
         .accentColor(Color(red: 0.0, green: 0.64, blue: 1.0))
+    }
+
+    /// Full bleed inside the app chrome: the page owns every pixel between the status bar and the
+    /// opaque tab bar, so nothing of it is hidden behind either.
+    private func page(_ route: String) -> some View {
+        MirrorWebView(url: base.appendingPathComponent(route))
+            .background(Color.black)
     }
 }
