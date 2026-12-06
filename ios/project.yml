@@ -19,7 +19,7 @@ targets:
       properties:
         CFBundleDisplayName: Roblox
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "12"
+        CFBundleVersion: "24"
         # Keep the pre-iOS 26 chrome: on iOS 26 SwiftUI's TabView otherwise draws the Liquid
         # Glass bar, which contradicts the opaque bar the design calls for.
         UIDesignRequiresCompatibility: true

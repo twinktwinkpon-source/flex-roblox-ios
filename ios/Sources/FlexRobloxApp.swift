@@ -40,6 +40,10 @@ struct FlexRobloxApp: App {
 
         let tabBar = UITabBar.appearance()
         tabBar.isTranslucent = false
+        tabBar.isOpaque = true
+        tabBar.barTintColor = bar
+        tabBar.tintColor = accent
+        tabBar.unselectedItemTintColor = idle
         tabBar.standardAppearance = appearance
         tabBar.scrollEdgeAppearance = appearance
     }
@@ -53,11 +57,11 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             NativeHomeView(base: base) { tab = 4 }
-                .tabItem { Label("Home", systemImage: "house.fill") }
+                .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
 
             NativeMarketplaceView(base: base) { tab = 4 }
-                .tabItem { Label("Marketplace", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("Каталог", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
 
             NativeAvatarView(
@@ -69,7 +73,7 @@ struct RootView: View {
                 openMarket: { tab = 1 },
                 openRobux: { tab = 4 }
             )
-            .tabItem { Label("Avatar", systemImage: "person.crop.circle") }
+            .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
             .tag(2)
 
             WardrobeView(base: base, filter: $wardrobeFilter)

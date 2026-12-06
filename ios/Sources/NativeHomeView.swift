@@ -216,7 +216,7 @@ struct NativeHomeView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("Home")
+            Text("Главная")
                 .font(.system(size: 30, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
 

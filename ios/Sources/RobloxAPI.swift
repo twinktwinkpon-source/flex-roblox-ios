@@ -350,6 +350,16 @@ final class RobloxClient: @unchecked Sendable {
         return try JSONDecoder().decode(Payload.self, from: data).robux
     }
 
+    /// Writes the balance the Roblox UI reads. The mirror answers `{ok:true, robux:n}`.
+    @discardableResult
+    func setBalance(_ value: Int) async throws -> Double {
+        struct Payload: Decodable { let robux: Double?; let ok: Bool? }
+        let data = try await send(try request("/larp/balance", method: "POST", json: ["robux": value]))
+        let page = try JSONDecoder().decode(Payload.self, from: data)
+        if page.ok == false { throw RobloxError.status(400) }
+        return page.robux ?? Double(value)
+    }
+
     /// The account behind the mirror. Used by the avatar tab header.
     func profile() async throws -> UserProfile {
         let data = try await send(try request("/rbxusers/v1/users/\(userID)", method: "GET"))

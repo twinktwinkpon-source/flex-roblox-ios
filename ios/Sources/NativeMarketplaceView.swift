@@ -495,7 +495,7 @@ struct NativeMarketplaceView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Marketplace")
+                Text("Каталог")
                     .font(.system(size: 28, weight: .heavy, design: .rounded))
                     .foregroundColor(.white)
                 Text("Каталог Roblox · живые цены")

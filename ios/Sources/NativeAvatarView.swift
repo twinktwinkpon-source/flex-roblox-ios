@@ -112,6 +112,7 @@ struct NativeAvatarView: View {
 
     @StateObject private var store: AvatarStore
     @State private var selected: WornAsset?
+    @State private var fullscreen = false
 
     private let bg = Color(red: 0.106, green: 0.114, blue: 0.125)
     private let card = Color(red: 0.141, green: 0.149, blue: 0.161)
@@ -171,13 +172,17 @@ struct NativeAvatarView: View {
             WornDetailSheet(asset: asset, store: store)
                 .preferredColorScheme(.dark)
         }
+        .fullScreenCover(isPresented: $fullscreen) {
+            AvatarFullscreenView(base: base, name: store.profile?.displayName ?? "Avatar")
+                .preferredColorScheme(.dark)
+        }
     }
 
     // MARK: Header
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("Avatar")
+            Text("Аватар")
                 .font(.system(size: 28, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
 
@@ -243,6 +248,19 @@ struct NativeAvatarView: View {
             .padding(16)
 
             HStack {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    fullscreen = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(8)
+                        .background(Color.black.opacity(0.45))
+                        .foregroundColor(.white.opacity(0.9))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+
                 Spacer()
                 Text("Вращай пальцем")
                     .font(.system(size: 10, weight: .semibold))
@@ -562,5 +580,54 @@ private struct WornDetailSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - Full-screen 3D
+
+/// The hero board is 380 pt tall; this hands the rig the whole screen so it can be
+/// inspected up close (SCNView's own camera control: drag to orbit, pinch to zoom).
+private struct AvatarFullscreenView: View {
+    let base: URL
+    let name: String
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.071, green: 0.078, blue: 0.086).ignoresSafeArea()
+
+            Avatar3DView(base: base)
+                .ignoresSafeArea(edges: .bottom)
+
+            VStack {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                            .font(.system(size: 20, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                        Text("Крути и приближай пальцами")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
+
+                    Spacer()
+
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .padding(10)
+                            .background(Color.white.opacity(0.1))
+                            .foregroundColor(.white)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+
+                Spacer()
+            }
+        }
     }
 }
