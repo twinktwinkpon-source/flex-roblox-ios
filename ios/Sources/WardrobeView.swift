@@ -178,6 +178,7 @@ struct WardrobeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         header
+                        avatarPreview
                         chips
 
                         if store.loading {
@@ -238,6 +239,22 @@ struct WardrobeView: View {
                 .foregroundColor(.secondary)
         }
         .padding(.top, 6)
+    }
+
+    private var avatarPreview: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Avatar3DView(base: base)
+                .frame(height: 300)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+
+            Text("Вращай пальцем")
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.black.opacity(0.45))
+                .foregroundColor(.white.opacity(0.8))
+                .clipShape(Capsule())
+                .padding(10)
+        }
     }
 
     private var wornSummary: String {
