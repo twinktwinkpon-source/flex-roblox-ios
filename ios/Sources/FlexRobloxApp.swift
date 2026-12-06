@@ -1,12 +1,47 @@
 import SwiftUI
+import UIKit
 
 @main
 struct FlexRobloxApp: App {
+    init() {
+        // iOS 26 paints the tab bar with Liquid Glass and ignores a plain background colour
+        // until the appearance proxy is set. Opaque bar, dark, always — the way the Roblox
+        // app's own tab bar looks.
+        FlexRobloxApp.applyTabBarAppearance()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .preferredColorScheme(.dark)
         }
+    }
+
+    static func applyTabBarAppearance() {
+        let bar = UIColor(red: 0.094, green: 0.102, blue: 0.110, alpha: 1.0)
+        let accent = UIColor(red: 0.0, green: 0.64, blue: 1.0, alpha: 1.0)
+        let idle = UIColor(white: 1.0, alpha: 0.45)
+
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = bar
+        appearance.shadowColor = UIColor(white: 1.0, alpha: 0.10)
+        appearance.backgroundEffect = nil
+
+        for item in [appearance.stackedLayoutAppearance,
+                     appearance.inlineLayoutAppearance,
+                     appearance.compactInlineLayoutAppearance] {
+            item.normal.iconColor = idle
+            item.normal.titleTextAttributes = [.foregroundColor: idle]
+            item.selected.iconColor = accent
+            item.selected.titleTextAttributes = [.foregroundColor: accent]
+            item.normal.badgeBackgroundColor = accent
+        }
+
+        let tabBar = UITabBar.appearance()
+        tabBar.isTranslucent = false
+        tabBar.standardAppearance = appearance
+        tabBar.scrollEdgeAppearance = appearance
     }
 }
 
@@ -20,7 +55,7 @@ struct RootView: View {
                 .tabItem { Label("Home", systemImage: "house.fill") }
                 .tag(0)
 
-            MirrorWebView(url: base.appendingPathComponent("catalog"))
+            NativeMarketplaceView(base: base) { tab = 4 }
                 .tabItem { Label("Marketplace", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
 

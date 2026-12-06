@@ -8,11 +8,14 @@ struct CatalogItem: Decodable, Identifiable, Hashable {
     let type: String
     let slot: String
     let price: Int
+    /// Original price the mirror reports next to the current one; 0 when there is no sale.
+    let listPrice: Int
     let limited: Bool
     let image: String
     let creator: String
+    let details: String
 
-    enum CodingKeys: String, CodingKey { case id, name, type, slot, price, limited, image, creator }
+    enum CodingKeys: String, CodingKey { case id, name, type, slot, price, listPrice, limited, image, creator, description }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,9 +24,12 @@ struct CatalogItem: Decodable, Identifiable, Hashable {
         type = (try? c.decode(String.self, forKey: .type)) ?? ""
         slot = (try? c.decode(String.self, forKey: .slot)) ?? ""
         price = (try? c.decode(Int.self, forKey: .price)) ?? 0
+        listPrice = (try? c.decode(Int.self, forKey: .listPrice)) ?? 0
         limited = (try? c.decode(Bool.self, forKey: .limited)) ?? false
         image = (try? c.decode(String.self, forKey: .image)) ?? ""
         creator = (try? c.decode(String.self, forKey: .creator)) ?? "Roblox"
+        // The mirror names the field "description"; keep a neutral property name.
+        details = (try? c.decode(String.self, forKey: .description)) ?? ""
     }
 }
 

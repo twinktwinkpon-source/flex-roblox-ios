@@ -19,7 +19,10 @@ targets:
       properties:
         CFBundleDisplayName: Roblox
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "10"
+        CFBundleVersion: "11"
+        # Keep the pre-iOS 26 chrome: on iOS 26 SwiftUI's TabView otherwise draws the Liquid
+        # Glass bar, which contradicts the opaque bar the design calls for.
+        UIDesignRequiresCompatibility: true
         UILaunchScreen:
           UIColorName: LaunchBG
         UIStatusBarStyle: UIStatusBarStyleLightContent
