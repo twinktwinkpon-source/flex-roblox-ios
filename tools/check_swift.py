@@ -31,6 +31,14 @@ def balanced(src: str):
             i += 1
             continue
         if c == '"':
+            # Swift multi-line literals (""" … """) span lines and embed raw quotes, which the
+            # naive scanner below cannot survive — and every injected script in this repo is one.
+            if src.startswith('"""', i):
+                j = src.find('"""', i + 3)
+                if j < 0:
+                    return False, "unterminated multi-line string at %d" % i
+                i = j + 3
+                continue
             in_str = True
             i += 1
             continue

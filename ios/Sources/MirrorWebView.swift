@@ -2,21 +2,28 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The genuine roblox.com UI, served by the mirror, with every browser affordance removed:
-/// no address bar (a WKWebView never had one), no text selection, no long-press callout, no
-/// link preview, no rubber-band overscroll, no visible scrollbar. Swipe from either edge still
-/// goes back and forward through history, the way the app's own navigation feels.
+/// The genuine mobile roblox.com UI, served by the mirror, with every browser affordance
+/// removed: no address bar (a WKWebView never had one), no text selection, no long-press
+/// callout, no link preview, no rubber-band overscroll, no visible scrollbar. Swipe from
+/// either edge still goes back and forward through history, the way the app's own
+/// navigation feels.
+///
+/// The shell presents the site the way a phone sees it — iPhone Safari UA — because that is
+/// the mobile interface the app is supposed to look like. The only things removed from that
+/// document are the pieces a browser adds on top of the product: the "Open Roblox app"
+/// upsell, the cookie consent overlay and the site footer.
 struct MirrorWebView: UIViewRepresentable {
     let url: URL
 
-    /// Desktop Chrome UA. roblox.com answers a phone UA with "Open the Roblox app" and a stripped
-    /// page; the desktop build keeps the real site — and the mirror's shim keeps its API calls
-    /// pointed at the mirror.
-    /// This exact string is the one that already served the mirror without the banner.
-    static let desktopUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    /// iPhone Safari. roblox.com answers this with its mobile layout — the same one the phone
+    /// browser gets — instead of the desktop build, which reads as a website in a frame.
+    static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    /// Runs in every frame: block selection/callout natively, but leave form fields usable.
+    /// Runs in every frame at document end, and again whenever the Next.js router paints new
+    /// nodes: the cookie banner, the footer and the app upsell are hidden, the page is made
+    /// non-selectable and the outer margins are dropped so the document owns the screen.
+    /// Nothing else is touched — the page is still Roblox's own DOM and CSS.
     static let appShellScript = """
     (function () {
       if (window.__flexAppShell) { return; }
@@ -24,12 +31,66 @@ struct MirrorWebView: UIViewRepresentable {
 
       var style = document.createElement('style');
       style.setAttribute('data-flex-app-shell', '1');
-      style.textContent = ''
-        + '*{-webkit-user-select:none!important;-webkit-touch-callout:none!important;}'
-        + 'input,textarea,select,[contenteditable="true"]{-webkit-user-select:text!important;'
-        + '-webkit-touch-callout:default!important;}'
-        + '::-webkit-scrollbar{width:0!important;height:0!important;}';
+      style.textContent = [
+        '*{-webkit-user-select:none!important;-webkit-touch-callout:none!important}',
+        'input,textarea,select,[contenteditable="true"]{-webkit-user-select:text!important;',
+        '-webkit-touch-callout:default!important}',
+        '::-webkit-scrollbar{width:0!important;height:0!important}',
+        'html,body{margin:0!important;padding:0!important;overflow-x:hidden!important;',
+        '-webkit-text-size-adjust:100%!important}',
+        '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
+        '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
+        'footer#footer-container,footer.container-footer,footer{display:none!important}',
+        'a[href^="roblox://"],a[href*="itunes.apple.com"],a[href*="play.google.com"],',
+        'a[href*="roblox.com/mobile"]{display:none!important}'
+      ].join('');
       (document.head || document.documentElement).appendChild(style);
+
+      // "Open Roblox app" / "Get the app" are plain links inside a promo section; CSS cannot
+      // match on text, so hide the link and the small promo block around it.
+      function hideUpsell() {
+        var nodes = document.querySelectorAll('a,button');
+        for (var i = 0; i < nodes.length; i++) {
+          var text = (nodes[i].innerText || '').trim().toLowerCase();
+          if (text !== 'open roblox app' && text !== 'get the app' && text !== 'get roblox'
+              && text !== 'open in app' && text !== 'download the app') { continue; }
+          var block = nodes[i].closest('section');
+          if (!block || (block.innerText || '').length > 400) { block = nodes[i]; }
+          block.style.setProperty('display', 'none', 'important');
+        }
+        var promos = document.querySelectorAll('[class*="upsell"],[class*="Upsell"],' +
+          '[data-testid*="upsell"],[data-testid*="Upsell"]');
+        for (var j = 0; j < promos.length; j++) {
+          if ((promos[j].innerText || '').toLowerCase().indexOf('roblox app') >= 0) {
+            promos[j].style.setProperty('display', 'none', 'important');
+          }
+        }
+      }
+
+      // The consent sheet is a Tailwind-built sticky panel whose class list carries no "cookie"
+      // token at all (it is `sticky bottom-[0] bg-surface-100`), so a class selector misses it.
+      // Find it by its own sentence and hide the sticky/fixed box that owns it.
+      function hideCookieBanner() {
+        var nodes = document.querySelectorAll('div,section,aside');
+        for (var i = 0; i < nodes.length; i++) {
+          var text = (nodes[i].innerText || '').trim().toLowerCase();
+          if (text.indexOf('we use cookies to personalize') < 0) { continue; }
+          var box = null;
+          var p = nodes[i];
+          for (var k = 0; k < 10 && p; k++) {
+            var cs = window.getComputedStyle(p);
+            if ((cs.position === 'sticky' || cs.position === 'fixed') && p.parentElement) {
+              box = p;
+              break;
+            }
+            p = p.parentElement;
+          }
+          (box || nodes[i]).style.setProperty('display', 'none', 'important');
+        }
+      }
+
+      hideUpsell();
+      hideCookieBanner();
 
       document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
       document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
@@ -38,6 +99,15 @@ struct MirrorWebView: UIViewRepresentable {
         var tag = t && t.tagName ? t.tagName : '';
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') { e.preventDefault(); }
       }, true);
+
+      // The site is a client-rendered app: banners appear after hydration and route changes.
+      var pending = false;
+      var observer = new MutationObserver(function () {
+        if (pending) { return; }
+        pending = true;
+        setTimeout(function () { pending = false; hideUpsell(); hideCookieBanner(); }, 250);
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
     })();
     """
 
@@ -58,7 +128,7 @@ struct MirrorWebView: UIViewRepresentable {
         config.userContentController = controller
 
         let web = WKWebView(frame: .zero, configuration: config)
-        web.customUserAgent = MirrorWebView.desktopUserAgent
+        web.customUserAgent = MirrorWebView.mobileUserAgent
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
 
@@ -112,6 +182,19 @@ struct MirrorWebView: UIViewRepresentable {
                 webView.load(navigationAction.request)
             }
             return nil
+        }
+
+        /// The mobile site links out to the native app with roblox:// deep links on Play. The
+        /// shell has no app to hand them to, so the tap is simply not a navigation.
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+               scheme != "http", scheme != "https", scheme != "about" {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView,

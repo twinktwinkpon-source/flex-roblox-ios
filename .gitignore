@@ -1,3 +1,5 @@
 ios/build/
 *.ipa
 Payload/
+shots/
+__pycache__/

@@ -82,18 +82,17 @@ struct RootView: View {
                 .tag(0)
 
             page("catalog")
-                .tabItem { Label("Каталог", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("Маркетплейс", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
 
-            page("my/avatar")
+            // The mobile site has no avatar editor: roblox.com answers /my/avatar with "To change
+            // your look you will need to use the Avatar Editor on the App", and the desktop editor
+            // is a fixed two-column layout that is cut in half at phone width. The account's own
+            // avatar page (3D render, Currently Wearing, badges) is the only mobile surface, so the
+            // Аватар tab is that page — the avatar the app is showing, not a repainted imitation.
+            page("users/profile")
                 .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
                 .tag(2)
-
-            // /users/profile is a session redirect: the mirror answers it with the signed-in
-            // account's own profile, so the route never has to know the user id.
-            page("users/profile")
-                .tabItem { Label("Профиль", systemImage: "person.crop.square") }
-                .tag(3)
 
             WalletView(base: base)
                 .tabItem {
@@ -103,7 +102,7 @@ struct RootView: View {
                         Image(uiImage: TabIcon.robux()).renderingMode(.template)
                     }
                 }
-                .tag(4)
+                .tag(3)
         }
         .accentColor(Color(red: 0.0, green: 0.64, blue: 1.0))
     }
