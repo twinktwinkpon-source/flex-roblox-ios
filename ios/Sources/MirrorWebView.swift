@@ -258,6 +258,15 @@ struct MirrorWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // "Buy Robux" on the web pages points at roblox.com's browser store. A purchase
+            // cannot be completed inside the shell, and a checkout page is not the app's Robux
+            // screen, so the tap switches to the native Robux tab instead of opening it.
+            if url.path.lowercased().hasPrefix("/upgrades/robux") {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                NotificationCenter.default.post(name: .flexOpenRobux, object: nil)
+                decisionHandler(.cancel)
+                return
+            }
             decisionHandler(.allow)
         }
 

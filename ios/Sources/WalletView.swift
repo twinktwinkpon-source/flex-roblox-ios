@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -125,6 +126,11 @@ struct WalletView: View {
             }
         }
         .task { await store.load() }
+        // The web tabs hand the Robux tap over to this screen; the balance shown here must be
+        // the one the mirror holds, not whatever was on screen when the tab was last used.
+        .onReceive(NotificationCenter.default.publisher(for: .flexOpenRobux)) { _ in
+            Task { await store.load() }
+        }
     }
 
     // MARK: Header

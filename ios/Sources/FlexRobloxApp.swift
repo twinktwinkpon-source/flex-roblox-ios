@@ -1,5 +1,13 @@
+import Combine
 import SwiftUI
 import UIKit
+
+extension Notification.Name {
+    /// A tap on one of the web page's Robux entry points ("Buy Robux"). The shell cannot finish
+    /// a browser purchase, so RootView answers this by selecting the native Robux tab, and the
+    /// wallet reloads the balance the mirror holds.
+    static let flexOpenRobux = Notification.Name("flexOpenRobux")
+}
 
 @main
 struct FlexRobloxApp: App {
@@ -84,6 +92,10 @@ struct RootView: View {
         }
         .background(usesLightChrome ? RootView.headerTint : Color.black)
         .preferredColorScheme(usesLightChrome ? .light : .dark)
+        // "Buy Robux" anywhere in the web tabs lands on the native Robux screen.
+        .onReceive(NotificationCenter.default.publisher(for: .flexOpenRobux)) { _ in
+            tab = 3
+        }
     }
 
     private var tabs: some View {
