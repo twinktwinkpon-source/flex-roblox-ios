@@ -78,6 +78,11 @@ struct RootView: View {
     /// Bumped after the native Robux screen changes the mirror's balance, so the web pages that
     /// print it in their header reload instead of showing the old number.
     @State private var webEpoch = 0
+    /// When the app last went to the background (see the scenePhase handler in `body`).
+    @State private var leftAt: Date?
+    /// The app is a shell around Roblox's own web app: returning to it has to re-read the mirror.
+    @Environment(\.scenePhase) private var scenePhase
+
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
     /// The site's own header, sampled from the live page (`rgb(247,247,248)`). The web view is
@@ -105,6 +110,19 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .flexBalanceChanged)) { _ in
             webEpoch &+= 1
+        }
+        // A WebView tab keeps the document it was loaded with — an old larp-nav.js, an old
+        // "Currently Wearing" payload, an old avatar render — for as long as the app lives, so a
+        // fix that is live on the mirror still reads as "не сработало на живом клиенте" until the
+        // app is force-quit. Coming back to a shell that spent more than 20 s in the background
+        // reloads the web tabs, which is when a deploy actually lands on the phone.
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                if let left = leftAt, Date().timeIntervalSince(left) > 20 { webEpoch &+= 1 }
+                leftAt = nil
+            } else if phase == .background {
+                leftAt = Date()
+            }
         }
     }
 
