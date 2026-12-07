@@ -1,9 +1,0 @@
-name: runner smoke
-on:
-  push:
-    branches: [ main ]
-jobs:
-  smoke:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "runner alive on $(date -u)"
