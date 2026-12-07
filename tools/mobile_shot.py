@@ -195,12 +195,18 @@ def main():
             # Count the things we mean to remove *before* touching the page, so the report
             # says what was actually there instead of assuming the banner exists.
             before = c.eval(BANNER_PROBE)
-            injected = c.eval(INJECT)
+            # The shipped script is the source of truth, and it installs a `__flexAppShell`
+            # guard on its first line. Run it BEFORE the fallback: the fallback sets the same
+            # flag, and when it ran first the app script bailed out immediately, which made
+            # every "cookie hidden" number in this report a lie (the panel was still on screen).
             script = app_script()
             if script:
                 c.eval(script)
+                injected = "app-shell"
+            else:
+                injected = c.eval(INJECT)
             c.eval(hide_upsell_js())
-            time.sleep(1.8)
+            time.sleep(2.2)
 
         report = {
             "url": c.eval("location.href"),

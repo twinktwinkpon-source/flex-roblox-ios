@@ -38,6 +38,7 @@ struct MirrorWebView: UIViewRepresentable {
         '::-webkit-scrollbar{width:0!important;height:0!important}',
         'html,body{margin:0!important;padding:0!important;overflow-x:hidden!important;',
         '-webkit-text-size-adjust:100%!important}',
+        'body{-webkit-tap-highlight-color:transparent!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
@@ -46,51 +47,76 @@ struct MirrorWebView: UIViewRepresentable {
       ].join('');
       (document.head || document.documentElement).appendChild(style);
 
+      function hide(el) {
+        if (el && el.style) { el.style.setProperty('display', 'none', 'important'); }
+      }
+
+      // textContent, not innerText: innerText forces layout for every node it touches, and this
+      // sweep runs on every DOM mutation of a 27k-pixel document.
+      function text(el) {
+        return (el.textContent || '').trim().toLowerCase();
+      }
+
+      function pinned(el) {
+        var cs = window.getComputedStyle(el);
+        return cs.position === 'fixed' || cs.position === 'sticky';
+      }
+
       // "Open Roblox app" / "Get the app" are plain links inside a promo section; CSS cannot
       // match on text, so hide the link and the small promo block around it.
       function hideUpsell() {
+        var words = ['open roblox app', 'get the app', 'get roblox', 'open in app',
+                     'download the app'];
         var nodes = document.querySelectorAll('a,button');
         for (var i = 0; i < nodes.length; i++) {
-          var text = (nodes[i].innerText || '').trim().toLowerCase();
-          if (text !== 'open roblox app' && text !== 'get the app' && text !== 'get roblox'
-              && text !== 'open in app' && text !== 'download the app') { continue; }
+          var t = text(nodes[i]);
+          if (t.length > 40 || words.indexOf(t) < 0) { continue; }
           var block = nodes[i].closest('section');
-          if (!block || (block.innerText || '').length > 400) { block = nodes[i]; }
-          block.style.setProperty('display', 'none', 'important');
+          if (!block || text(block).length > 400) { block = nodes[i]; }
+          hide(block);
         }
         var promos = document.querySelectorAll('[class*="upsell"],[class*="Upsell"],' +
           '[data-testid*="upsell"],[data-testid*="Upsell"]');
         for (var j = 0; j < promos.length; j++) {
-          if ((promos[j].innerText || '').toLowerCase().indexOf('roblox app') >= 0) {
-            promos[j].style.setProperty('display', 'none', 'important');
-          }
+          if (text(promos[j]).indexOf('roblox app') >= 0) { hide(promos[j]); }
         }
       }
 
       // The consent sheet is a Tailwind-built sticky panel whose class list carries no "cookie"
       // token at all (it is `sticky bottom-[0] bg-surface-100`), so a class selector misses it.
-      // Find it by its own sentence and hide the sticky/fixed box that owns it.
+      // It is a direct child of <body>, so look there first: that is one cheap query instead
+      // of an innerText walk over every div on the page. The page root also contains that
+      // sentence, so a box is only hidden when it is pinned or short enough to be the sheet.
       function hideCookieBanner() {
-        var nodes = document.querySelectorAll('div,section,aside');
-        for (var i = 0; i < nodes.length; i++) {
-          var text = (nodes[i].innerText || '').trim().toLowerCase();
-          if (text.indexOf('we use cookies to personalize') < 0) { continue; }
-          var box = null;
-          var p = nodes[i];
-          for (var k = 0; k < 10 && p; k++) {
-            var cs = window.getComputedStyle(p);
-            if ((cs.position === 'sticky' || cs.position === 'fixed') && p.parentElement) {
-              box = p;
-              break;
-            }
-            p = p.parentElement;
-          }
-          (box || nodes[i]).style.setProperty('display', 'none', 'important');
+        var line = 'we use cookies to personalize';
+        var shallow = document.querySelectorAll('body > div, body > section, body > aside');
+        for (var i = 0; i < shallow.length; i++) {
+          var el = shallow[i];
+          if (el.getAttribute('data-flex-app-shell') === '1') { continue; }
+          if (text(el).indexOf(line) < 0) { continue; }
+          if (!pinned(el) && el.getBoundingClientRect().height > 500) { continue; }
+          hide(el);
+          return;
+        }
+        // Fallback for a sheet nested deeper: any pinned box carrying the sentence or the pair
+        // of consent buttons.
+        var all = document.querySelectorAll('div,aside,section');
+        for (var k = 0; k < all.length; k++) {
+          var box = all[k];
+          if (!pinned(box)) { continue; }
+          var t = text(box);
+          if (t.length > 2000) { continue; }
+          if (t.indexOf(line) >= 0
+              || (t.indexOf('decline all') >= 0 && t.indexOf('accept all') >= 0)) { hide(box); }
         }
       }
 
-      hideUpsell();
-      hideCookieBanner();
+      function sweep() {
+        hideUpsell();
+        hideCookieBanner();
+      }
+
+      sweep();
 
       document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
       document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
@@ -101,13 +127,22 @@ struct MirrorWebView: UIViewRepresentable {
       }, true);
 
       // The site is a client-rendered app: banners appear after hydration and route changes.
+      // The observer catches nodes added later; a short bounded interval covers the case where
+      // Next.js swaps a whole subtree in one paint and the observer fires before the sheet has
+      // its styles. It stops on its own so it never runs for the life of the tab.
       var pending = false;
       var observer = new MutationObserver(function () {
         if (pending) { return; }
         pending = true;
-        setTimeout(function () { pending = false; hideUpsell(); hideCookieBanner(); }, 250);
+        setTimeout(function () { pending = false; sweep(); }, 250);
       });
       observer.observe(document.documentElement, { childList: true, subtree: true });
+
+      var ticks = 0;
+      var timer = setInterval(function () {
+        sweep();
+        if (++ticks >= 20) { clearInterval(timer); }
+      }, 800);
     })();
     """
 
@@ -185,12 +220,26 @@ struct MirrorWebView: UIViewRepresentable {
         }
 
         /// The mobile site links out to the native app with roblox:// deep links on Play. The
-        /// shell has no app to hand them to, so the tap is simply not a navigation.
+        /// shell has no app to hand them to, so the tap is simply not a navigation — and the
+        /// mobile avatar editor is a wall ("use the Avatar Editor on the App" plus an app-store
+        /// button that the shell hides), so /my/avatar is not a navigation either: cancelling it
+        /// keeps the profile page the user was on instead of dropping them on a dead end.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if let scheme = navigationAction.request.url?.scheme?.lowercased(),
-               scheme != "http", scheme != "https", scheme != "about" {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.allow)
+                return
+            }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme != "http", scheme != "https", scheme != "about" {
+                decisionHandler(.cancel)
+                return
+            }
+            if url.path.lowercased().hasPrefix("/my/avatar") {
+                // The tap still has to feel registered, so give it the same tick a native
+                // unavailable control would.
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
                 decisionHandler(.cancel)
                 return
             }
