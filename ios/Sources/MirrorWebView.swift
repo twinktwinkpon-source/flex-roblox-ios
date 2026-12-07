@@ -39,6 +39,16 @@ struct MirrorWebView: UIViewRepresentable {
         'html,body{margin:0!important;padding:0!important;overflow-x:hidden!important;',
         '-webkit-text-size-adjust:100%!important}',
         'body{-webkit-tap-highlight-color:transparent!important}',
+        // The site repeats the app's own navigation as a text row (Charts / Marketplace /
+        // Create / Robux) right under the logo bar. Inside the app that row reads as a
+        // website menu sitting on top of the tab bar, so it goes; its links are the tabs.
+        'ul.nav.rbx-navbar{display:none!important}',
+        '[data-testid="navigation-container"] ul.nav{display:none!important}',
+        // With that row gone the fixed header would keep its 74 px and leave a blank band, so
+        // the bar shrinks to the height of the icon row and the page moves up with it.
+        '.navbar-fixed-top.rbx-header{height:48px!important}',
+        '.navbar-fixed-top.rbx-header>.container-fluid{height:48px!important}',
+        '#container-main.container-main{margin-top:48px!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',

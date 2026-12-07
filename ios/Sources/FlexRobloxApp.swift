@@ -18,8 +18,9 @@ struct FlexRobloxApp: App {
 
     var body: some Scene {
         WindowGroup {
+            // The colour scheme is per-tab inside RootView: the web tabs are light pages with a
+            // dark status bar, the Robux tab is dark. A scheme pinned here would flatten that.
             RootView()
-                .preferredColorScheme(.dark)
         }
     }
 
@@ -64,6 +65,15 @@ struct RootView: View {
     @State private var splashDone = false
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
+    /// The site's own header, sampled from the live page (`rgb(247,247,248)`). The web view is
+    /// laid out inside the safe area, so this is what shows behind the clock: painting the strip
+    /// the header's own colour makes the page read as if it starts at the very top of the screen,
+    /// with dark status-bar text on it — not a black band above a white page.
+    private static let headerTint = Color(red: 247.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0)
+
+    /// Light pages want dark status-bar glyphs; the Robux screen and the splash are dark.
+    private var usesLightChrome: Bool { splashDone && tab != 3 }
+
     var body: some View {
         ZStack {
             tabs
@@ -72,7 +82,8 @@ struct RootView: View {
                     .zIndex(10)
             }
         }
-        .background(Color.black)
+        .background(usesLightChrome ? RootView.headerTint : Color.black)
+        .preferredColorScheme(usesLightChrome ? .light : .dark)
     }
 
     private var tabs: some View {
@@ -81,8 +92,10 @@ struct RootView: View {
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
 
+            // A shopping bag, not a grid: the grid glyph read as "apps" in the bar, and the
+            // Roblox app's Marketplace tab is a store.
             page("catalog")
-                .tabItem { Label("Маркетплейс", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("Маркетплейс", systemImage: "bag.fill") }
                 .tag(1)
 
             // The mobile site has no avatar editor: roblox.com answers /my/avatar with "To change
@@ -91,7 +104,7 @@ struct RootView: View {
             // avatar page (3D render, Currently Wearing, badges) is the only mobile surface, so the
             // Аватар tab is that page — the avatar the app is showing, not a repainted imitation.
             page("users/profile")
-                .tabItem { Label("Аватар", systemImage: "person.crop.circle") }
+                .tabItem { Label("Аватар", systemImage: "person.fill") }
                 .tag(2)
 
             WalletView(base: base)
