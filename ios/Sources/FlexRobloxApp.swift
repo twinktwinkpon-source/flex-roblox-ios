@@ -121,9 +121,10 @@ struct RootView: View {
     }
 
     /// Full bleed inside the app chrome: the page owns every pixel between the status bar and the
-    /// opaque tab bar, so nothing of it is hidden behind either.
+    /// opaque tab bar, so nothing of it is hidden behind either. The bed is the header tint, not
+    /// black: a black bed flashes between the tab bar and a white page while the document loads.
     private func page(_ route: String) -> some View {
         MirrorWebView(url: base.appendingPathComponent(route))
-            .background(Color.black)
+            .background(RootView.headerTint)
     }
 }

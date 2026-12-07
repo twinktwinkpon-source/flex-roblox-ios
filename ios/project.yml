@@ -31,6 +31,12 @@ targets:
           UIColorName: LaunchBG
           UIImageName: LaunchLogo
           UIImageRespectsSafeAreaInsets: false
+        # The launch screen is static and has no view controller, so it keeps white glyphs on
+        # the dark bed. Once the app is up, the status bar must follow the tab instead: the web
+        # tabs are light pages with a near-white header strip, where white glyphs are invisible.
+        # RootView sets .preferredColorScheme per tab; that only reaches the status bar when the
+        # view controller owns the style, so this must stay true.
+        UIViewControllerBasedStatusBarAppearance: true
         UIStatusBarStyle: UIStatusBarStyleLightContent
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

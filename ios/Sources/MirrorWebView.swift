@@ -189,15 +189,20 @@ struct MirrorWebView: UIViewRepresentable {
 
         // Pull to refresh keeps the page current without a reload button in the chrome.
         let refresh = UIRefreshControl()
-        refresh.tintColor = UIColor(white: 1.0, alpha: 0.55)
+        // A light page wants a dark spinner; the white one is invisible on it.
+        refresh.tintColor = UIColor(white: 0.45, alpha: 1)
         refresh.addTarget(context.coordinator,
                           action: #selector(Coordinator.pullToRefresh(_:)),
                           for: .valueChanged)
         web.scrollView.refreshControl = refresh
 
         web.isOpaque = false
-        web.backgroundColor = .black
-        web.scrollView.backgroundColor = .black
+        // Not black: the page is white and the site header sits at the very top, so a black
+        // bed flashes as a dark rectangle on every load and shows as a black band in the
+        // pull-to-refresh overscroll. The header's own colour makes both disappear.
+        let bed = UIColor(red: 247.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0, alpha: 1)
+        web.backgroundColor = bed
+        web.scrollView.backgroundColor = bed
         web.load(URLRequest(url: url))
         context.coordinator.web = web
 
