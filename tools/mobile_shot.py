@@ -156,6 +156,8 @@ def main():
     ap.add_argument("--dark", action="store_true")
     ap.add_argument("--ua", choices=["mobile", "desktop"], default="mobile")
     ap.add_argument("--js", default=None, help="extra expression to evaluate and print")
+    ap.add_argument("--css", default=None,
+                    help="extra CSS applied after the app script (try a change before shipping it)")
     args = ap.parse_args()
 
     profile = tempfile.mkdtemp(prefix="flexshot-")
@@ -209,6 +211,13 @@ def main():
                 injected = c.eval(INJECT)
                 c.eval(hide_upsell_js())
             time.sleep(2.2)
+
+        if args.css:
+            # Experiment hook: try a CSS change on the page before it goes into the app.
+            c.eval("(function(css){var s=document.createElement('style');"
+                   "s.setAttribute('data-flex-try','1');s.textContent=css;"
+                   "document.documentElement.appendChild(s);})(%s)" % json.dumps(args.css))
+            time.sleep(1.2)
 
         report = {
             "url": c.eval("location.href"),

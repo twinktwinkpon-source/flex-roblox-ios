@@ -7,6 +7,10 @@ extension Notification.Name {
     /// a browser purchase, so RootView answers this by selecting the native Robux tab, and the
     /// wallet reloads the balance the mirror holds.
     static let flexOpenRobux = Notification.Name("flexOpenRobux")
+
+    /// The native Robux screen wrote a new balance to the mirror. The web pages print that balance
+    /// in the site header, so every loader has to be told that its copy is stale.
+    static let flexBalanceChanged = Notification.Name("flexBalanceChanged")
 }
 
 @main
@@ -71,6 +75,9 @@ struct FlexRobloxApp: App {
 struct RootView: View {
     @State private var tab = 0
     @State private var splashDone = false
+    /// Bumped after the native Robux screen changes the mirror's balance, so the web pages that
+    /// print it in their header reload instead of showing the old number.
+    @State private var webEpoch = 0
     let base = URL(string: ProcessInfo.processInfo.environment["FLEX_BASE"] ?? "http://94.156.114.31")!
 
     /// The site's own header, sampled from the live page (`rgb(247,247,248)`). The web view is
@@ -95,6 +102,9 @@ struct RootView: View {
         // "Buy Robux" anywhere in the web tabs lands on the native Robux screen.
         .onReceive(NotificationCenter.default.publisher(for: .flexOpenRobux)) { _ in
             tab = 3
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .flexBalanceChanged)) { _ in
+            webEpoch &+= 1
         }
     }
 
@@ -136,7 +146,7 @@ struct RootView: View {
     /// opaque tab bar, so nothing of it is hidden behind either. The bed is the header tint, not
     /// black: a black bed flashes between the tab bar and a white page while the document loads.
     private func page(_ route: String) -> some View {
-        MirrorWebView(url: base.appendingPathComponent(route))
+        MirrorWebView(url: base.appendingPathComponent(route), epoch: webEpoch)
             .background(RootView.headerTint)
     }
 }

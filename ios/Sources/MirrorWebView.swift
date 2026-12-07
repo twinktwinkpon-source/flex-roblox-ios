@@ -15,6 +15,11 @@ import WebKit
 struct MirrorWebView: UIViewRepresentable {
     let url: URL
 
+    /// Bumped when the mirror's balance changes on the native Robux screen. The site's own header
+    /// prints the balance, so a page that was already loaded would keep showing the old number
+    /// until the user pulled to refresh; a new epoch reloads the page with the current one.
+    var epoch: Int = 0
+
     /// iPhone Safari. roblox.com answers this with its mobile layout — the same one the phone
     /// browser gets — instead of the desktop build, which reads as a website in a frame.
     static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
@@ -44,6 +49,11 @@ struct MirrorWebView: UIViewRepresentable {
         // website menu sitting on top of the tab bar, so it goes; its links are the tabs.
         'ul.nav.rbx-navbar{display:none!important}',
         '[data-testid="navigation-container"] ul.nav{display:none!important}',
+        // The hamburger opens the site's own drawer (Charts / Marketplace / Create / Robux /
+        // settings) — a browser menu stacked on top of a tab bar that already has those places.
+        // The native app has no drawer, so the button reads as "this is a website"; the logo,
+        // the account avatar, search, Robux and settings stay.
+        'button.menu-button,.btn-navigation-nav-menu-md{display:none!important}',
         // With that row gone the fixed header would keep its 74 px and leave a blank band, so
         // the bar shrinks to the height of the icon row and the page moves up with it.
         '.navbar-fixed-top.rbx-header{height:48px!important}',
@@ -205,11 +215,21 @@ struct MirrorWebView: UIViewRepresentable {
         web.scrollView.backgroundColor = bed
         web.load(URLRequest(url: url))
         context.coordinator.web = web
+        context.coordinator.epoch = epoch
 
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
+        // A balance written on the native Robux tab is what the site's header should print, so a
+        // bumped epoch reloads whatever page this view is currently showing.
+        if context.coordinator.epoch != epoch {
+            context.coordinator.epoch = epoch
+            if web.url != nil {
+                web.reload()
+                return
+            }
+        }
         // Only the very first appearance needs a load; after that the page owns its own history
         // and a tab switch must not throw the user back to the top.
         if web.url == nil, !web.isLoading {
@@ -221,6 +241,7 @@ struct MirrorWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         weak var web: WKWebView?
+        var epoch = 0
 
         /// Roblox opens most tiles with target="_blank"; without this the tap would silently do
         /// nothing inside a WKWebView. Keep the navigation in the same page instead.

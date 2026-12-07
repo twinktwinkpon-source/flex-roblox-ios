@@ -44,6 +44,8 @@ final class WalletStore: ObservableObject {
             failed = false
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             say("Баланс обновлён")
+            // The site header on the web tabs prints this number; tell them it moved.
+            NotificationCenter.default.post(name: .flexBalanceChanged, object: nil)
             return true
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
