@@ -204,8 +204,10 @@ def main():
                 c.eval(script)
                 injected = "app-shell"
             else:
+                # Only the crude local fallback needs its own sweep: the shipped script runs
+                # its own. Running both used to mask a script that missed a banner.
                 injected = c.eval(INJECT)
-            c.eval(hide_upsell_js())
+                c.eval(hide_upsell_js())
             time.sleep(2.2)
 
         report = {
