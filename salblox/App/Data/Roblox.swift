@@ -84,11 +84,11 @@ enum Roblox {
                               bundle: row["bundle"] as? Bool ?? false,
                               name: row["name"] as? String ?? "",
                               creator: row["creator"] as? String ?? "Roblox",
-                              price: (row["price"] as? NSNumber)?.int,
+                              price: (row["price"] as? NSNumber)?.intValue,
                               thumb: row["thumb"] as? String,
                               wearing: row["wearing"] as? Bool ?? false,
                               limited: row["limited"] as? Bool,
-                              kind: (row["kind"] as? NSNumber)?.int))
+                              kind: (row["kind"] as? NSNumber)?.intValue))
         }
         return Wardrobe(name: name, displayName: d["displayName"] as? String ?? name, items: items, look: Parse.look(data))
     }
