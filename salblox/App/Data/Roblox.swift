@@ -77,17 +77,18 @@ enum Roblox {
               (reply as? HTTPURLResponse)?.statusCode == 200,
               let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let name = d["name"] as? String, !name.isEmpty else { return nil }
-        let items: [Item] = (d["items"] as? [[String: Any]] ?? []).compactMap { row in
-            guard let id = (row["id"] as? NSNumber)?.int64Value, id > 0 else { return nil }
-            return Item(id: id,
-                        bundle: row["bundle"] as? Bool ?? false,
-                        name: row["name"] as? String ?? "",
-                        creator: row["creator"] as? String ?? "Roblox",
-                        price: (row["price"] as? NSNumber)?.int,
-                        thumb: row["thumb"] as? String,
-                        wearing: row["wearing"] as? Bool ?? false,
-                        limited: row["limited"] as? Bool,
-                        kind: (row["kind"] as? NSNumber)?.int)
+        var items: [Item] = []
+        for row in d["items"] as? [[String: Any]] ?? [] {
+            guard let id = (row["id"] as? NSNumber)?.int64Value, id > 0 else { continue }
+            items.append(Item(id: id,
+                              bundle: row["bundle"] as? Bool ?? false,
+                              name: row["name"] as? String ?? "",
+                              creator: row["creator"] as? String ?? "Roblox",
+                              price: (row["price"] as? NSNumber)?.int,
+                              thumb: row["thumb"] as? String,
+                              wearing: row["wearing"] as? Bool ?? false,
+                              limited: row["limited"] as? Bool,
+                              kind: (row["kind"] as? NSNumber)?.int))
         }
         return Wardrobe(name: name, displayName: d["displayName"] as? String ?? name, items: items, look: Parse.look(data))
     }
