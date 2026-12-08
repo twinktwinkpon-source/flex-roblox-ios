@@ -359,13 +359,15 @@ final class Store: ObservableObject {
     }
 
     private func install(_ look: Look) async throws {
+        // The model comes from our own service, so it is installed first: the character has to appear
+        // even when the phone cannot reach Roblox's CDN for the round picture. That CDN fetch used to
+        // run first and throw, which left a fresh avatar with no model and a spinner where it should be.
+        try await ModelFiles.install(look)
         var picture: Data?
-        if let link = look.image, let url = URL(string: link), !Self.photographs {
-            let data = try await Roblox.fetch(url)
-            guard UIImage(data: data) != nil else { throw BloxError.noPicture }
+        if let link = look.image, let url = URL(string: link), !Self.photographs,
+           let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {
             picture = data
         }
-        try await ModelFiles.install(look)
         if let picture {
             setAvatar(picture)
         } else if let photo = AvatarScene.snapshot()?.pngData() {

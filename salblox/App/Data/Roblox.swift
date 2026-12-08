@@ -128,11 +128,18 @@ enum Roblox {
         let key = lookKey(body)
         if let kept = cachedLook(key) { return kept }
         guard let url = URL(string: service + "/look") else { throw BloxError.said("The avatar service isn't set up in this build.") }
-        var r = URLRequest(url: url, timeoutInterval: 90)
-        r.httpMethod = "POST"
-        r.httpBody = body
-        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let reply = try? await URLSession.shared.data(for: r) else { throw BloxError.offline }
+        // The service answers a warm avatar in ~1 s, so a request that has not come back in half a
+        // minute is a dead connection, not a slow render: ask once more instead of spinning forever.
+        var reply: (Data, URLResponse)?
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            var r = URLRequest(url: url, timeoutInterval: 30)
+            r.httpMethod = "POST"
+            r.httpBody = body
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let got = try? await URLSession.shared.data(for: r) { reply = got; break }
+        }
+        guard let reply else { throw BloxError.offline }
         if let look = Parse.look(reply.0) {
             try? FileManager.default.createDirectory(at: lookCache, withIntermediateDirectories: true)
             try? reply.0.write(to: lookCache.appendingPathComponent(key + ".json"), options: .atomic)
