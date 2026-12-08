@@ -42,24 +42,35 @@ final class Store: ObservableObject {
                 if await AvatarScene.prepare() { modelVersion = 1 }
             }
         }
-        if profile.items.isEmpty {
+        if profile.items.isEmpty || profile.username == "Player1" || profile.username.isEmpty {
             Task { await self.firstRun() }
         }
     }
 
-    /// A brand-new install has no name, no Robux and no wardrobe. Fill all three from the account the
-    /// avatar service is logged into, so Me/Avatar isn't an empty "Player1" screen.
+    /// A brand-new install has no name, no Robux and no wardrobe. The avatar service knows whose
+    /// cookie it holds, so one call fills all three — Me/Avatar stops being an empty "Player1" screen.
     private func firstRun() async {
-        guard profile.items.isEmpty else { return }
-        if profile.username == "Player1" || profile.username.isEmpty {
-            if let me = await Roblox.me() {
-                profile.username = me.name
-                profile.displayName = me.displayName
-            }
+        guard let me = await Roblox.wardrobe() else { return }   // service asleep: ask again next launch
+        if profile.username.isEmpty || profile.username == "Player1" {
+            profile.username = me.name
+            profile.displayName = me.displayName
         }
         if profile.robux == 0 { profile.robux = 100_000 }
-        guard !profile.username.isEmpty, profile.username != "Player1" else { return }
-        try? await copyAvatar(from: profile.username)
+        if profile.items.isEmpty, !me.items.isEmpty {
+            for item in me.items {
+                var copy = item
+                copy.copied = true
+                copy.wearing = item.wearing
+                profile.wear(copy, item.wearing)     // what the account actually has on
+            }
+            undone = []
+            redone = []
+        }
+        if let look = me.look {
+            try? await install(look)
+            profile.definition = look.definition
+        }
+        profile.drawn = drawSignature(profile.items, profile.definition)
         saveNow()
     }
 

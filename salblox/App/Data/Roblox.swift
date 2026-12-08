@@ -62,6 +62,36 @@ enum Roblox {
         return (id, name, d["displayName"] as? String ?? name)
     }
 
+    /// One trip: who the cookie belongs to, everything that account owns, and its look. Asking
+    /// Roblox for each worn item separately used to lose the whole wardrobe to a single 429.
+    struct Wardrobe {
+        var name: String
+        var displayName: String
+        var items: [Item]
+        var look: Look?
+    }
+
+    static func wardrobe() async -> Wardrobe? {
+        guard let url = URL(string: service + "/me/wardrobe"),
+              let (data, reply) = try? await URLSession.shared.data(from: url),
+              (reply as? HTTPURLResponse)?.statusCode == 200,
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let name = d["name"] as? String, !name.isEmpty else { return nil }
+        let items: [Item] = (d["items"] as? [[String: Any]] ?? []).compactMap { row in
+            guard let id = (row["id"] as? NSNumber)?.int64Value, id > 0 else { return nil }
+            return Item(id: id,
+                        bundle: row["bundle"] as? Bool ?? false,
+                        name: row["name"] as? String ?? "",
+                        creator: row["creator"] as? String ?? "Roblox",
+                        price: (row["price"] as? NSNumber)?.int,
+                        thumb: row["thumb"] as? String,
+                        wearing: row["wearing"] as? Bool ?? false,
+                        limited: row["limited"] as? Bool,
+                        kind: (row["kind"] as? NSNumber)?.int)
+        }
+        return Wardrobe(name: name, displayName: d["displayName"] as? String ?? name, items: items, look: Parse.look(data))
+    }
+
     static func look(_ body: Data) async throws -> Look {
         guard let url = URL(string: service + "/look") else { throw BloxError.said("The avatar service isn't set up in this build.") }
         var r = URLRequest(url: url, timeoutInterval: 90)
