@@ -12,7 +12,8 @@ struct Buying: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: item) { _, new in
-                guard let new, let price = new.price else { return }
+                guard let new else { return }
+                let price = new.price ?? 0     // limiteds and off-sale items carry no price: still let them be taken
                 item = nil
                 if price <= store.profile.robux { confirm = new } else { short = new }       // free ones ask too, like the real app
             }

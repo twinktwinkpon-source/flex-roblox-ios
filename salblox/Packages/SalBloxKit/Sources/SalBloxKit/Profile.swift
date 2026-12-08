@@ -160,7 +160,7 @@ extension Profile {
 
     public mutating func buy(_ item: Item) -> Purchase {
         if owns(item) != nil { return .alreadyOwned }
-        guard let price = item.price else { return .offSale }
+        let price = item.price ?? 0            // a limited with no listed price is still wearable here
         guard price <= robux else { return .tooExpensive }
         robux -= price
         if price > 0 { ledger["Purchases", default: 0] += price }

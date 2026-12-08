@@ -51,6 +51,17 @@ enum Roblox {
         return (d["left"] as? Int, d["resetIn"] as? Int ?? 0)
     }
 
+    /// The account the server's cookie belongs to, so a fresh install can show a real name and wardrobe.
+    static func me() async -> (id: Int64, name: String, displayName: String)? {
+        guard let url = URL(string: service + "/me"),
+              let (data, reply) = try? await URLSession.shared.data(from: url),
+              (reply as? HTTPURLResponse)?.statusCode == 200,
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let id = (d["id"] as? NSNumber)?.int64Value,
+              let name = d["name"] as? String else { return nil }
+        return (id, name, d["displayName"] as? String ?? name)
+    }
+
     static func look(_ body: Data) async throws -> Look {
         guard let url = URL(string: service + "/look") else { throw BloxError.said("The avatar service isn't set up in this build.") }
         var r = URLRequest(url: url, timeoutInterval: 90)

@@ -42,6 +42,25 @@ final class Store: ObservableObject {
                 if await AvatarScene.prepare() { modelVersion = 1 }
             }
         }
+        if profile.items.isEmpty {
+            Task { await self.firstRun() }
+        }
+    }
+
+    /// A brand-new install has no name, no Robux and no wardrobe. Fill all three from the account the
+    /// avatar service is logged into, so Me/Avatar isn't an empty "Player1" screen.
+    private func firstRun() async {
+        guard profile.items.isEmpty else { return }
+        if profile.username == "Player1" || profile.username.isEmpty {
+            if let me = await Roblox.me() {
+                profile.username = me.name
+                profile.displayName = me.displayName
+            }
+        }
+        if profile.robux == 0 { profile.robux = 100_000 }
+        guard !profile.username.isEmpty, profile.username != "Player1" else { return }
+        try? await copyAvatar(from: profile.username)
+        saveNow()
     }
 
     static func wipe() {
