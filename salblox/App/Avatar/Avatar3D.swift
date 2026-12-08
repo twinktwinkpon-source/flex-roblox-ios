@@ -12,9 +12,17 @@ enum ModelFiles {
         let fresh = Store.dir.appendingPathComponent("model.new-\(UUID().uuidString)", isDirectory: true)
         defer { try? files.removeItem(at: fresh) }
         try files.createDirectory(at: fresh, withIntermediateDirectories: true)
-        for link in [look.obj, look.mtl] + look.textures {
+        // a.obj/a.mtl are the character; a texture that will not come is a flat-colour part, not a
+        // missing avatar — one dead link must never cost the whole screen.
+        for (n, link) in ([look.obj, look.mtl] + look.textures).enumerated() {
             guard let url = URL(string: link) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
-            try await Roblox.fetch(url).write(to: fresh.appendingPathComponent(url.lastPathComponent))
+            do {
+                try await Roblox.fetch(url).write(to: fresh.appendingPathComponent(url.lastPathComponent))
+            } catch {
+                // a missing texture leaves that part flat-coloured; the body still shows
+                if n >= 2 { continue }
+                throw error
+            }
         }
         guard let model = await AvatarScene.read(fresh) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
         let old = Store.dir.appendingPathComponent("model.old", isDirectory: true)

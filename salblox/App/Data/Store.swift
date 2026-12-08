@@ -309,23 +309,40 @@ final class Store: ObservableObject {
         }
         drawing = true
         defer { drawing = false }
-        async let requested = Roblox.look(lookRequest(user: user.name))
-        let items = (try? await Roblox.wearing(user.id)) ?? []
+        // The wardrobe is the slow half — one Roblox call per worn item, up to half a minute when that
+        // host is having a bad day — so it runs beside the render but is never waited for: the character
+        // has to be on screen the moment the look lands, or the whole screen looks stuck.
+        let wardrobe = Task<[Item], Never> { (try? await Roblox.wearing(user.id)) ?? [] }
         func adopt(_ look: Look) async throws {
             try await install(look)
             profile.definition = look.definition
-            profile.adopt(copiedItems: items)
             profile.drawn = drawSignature(profile.items, profile.definition)
             undone = []
             redone = []
         }
         do {
-            try await adopt(requested)
+            try await adopt(Roblox.look(lookRequest(user: user.name)))
         } catch {
             // a look served from the on-disk cache can point at a model the service has swept away:
             // drop it and ask once more, for real, instead of failing where the user can see it
             Roblox.forgetLook(lookRequest(user: user.name))
             try await adopt(Roblox.look(lookRequest(user: user.name)))
+        }
+        let items = await Self.within(12, wardrobe) ?? []
+        if !items.isEmpty {
+            profile.adopt(copiedItems: items)
+            profile.drawn = drawSignature(profile.items, profile.definition)
+        }
+    }
+
+    /// Wait for work, but not forever: the screen must never stay busy on a host that stopped answering.
+    private static func within<T: Sendable>(_ seconds: Double, _ work: Task<T, Never>) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await work.value }
+            group.addTask { try? await Task.sleep(for: .seconds(seconds)); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
