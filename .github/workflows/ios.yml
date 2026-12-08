@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-13
+    # macos-13 / macos-14 / macos-15 / macos-latest all sat queued with no runner ever
+    # assigned (builds 39-44 never started); macos-15-intel was the only macOS label that
+    # actually picked a job up (probe run 2026-12-08). Xcode 16 on Intel images builds an
+    # iOS 16 target fine, so the job runs there.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
