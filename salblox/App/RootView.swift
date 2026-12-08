@@ -22,6 +22,7 @@ struct RootView: View {
     @GestureState private var profilePull: CGFloat = 0
     static let profileHalfTop: CGFloat = 311
     @GestureState private var menuPull: CGFloat = 0
+    @State private var askName = false                 // first launch: nothing but a name on screen
 
     static let gameTop: CGFloat = 335
 
@@ -50,7 +51,14 @@ struct RootView: View {
                     .navigationDestination(for: Item.self) { ItemPage(item: $0, close: { item = nil }, isRoot: false, open: openAfterItem) }
             }
         }
-        .task { await store.refreshSaved() }
+        .fullScreenCover(isPresented: $askName) {
+            OnboardingNameView { askName = false }
+                .environmentObject(store)
+        }
+        .task {
+            if store.needsName { askName = true }
+            await store.refreshSaved()
+        }
     }
 
     @ViewBuilder

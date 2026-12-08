@@ -76,10 +76,12 @@ struct AppearanceView: View {
         GeometryReader { geo in
             let top = min(max((raised ? raisedTop : restTop) + pull, raisedTop), restTop)
             ZStack(alignment: .top) {
-                stage
-                sheet.frame(height: max(geo.size.height - top, 0)).offset(y: top)
-                if hunting && composing { searchPage.zIndex(5) }
+                stage.frame(width: geo.size.width)
+                sheet.frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
+                if hunting && composing { searchPage.frame(width: geo.size.width).zIndex(5) }
             }
+            .frame(width: geo.size.width, alignment: .top)
+            .clipped()
         }
         .background(Color.bg)
         .task(id: active) { if active, results.isEmpty { await load() } }
@@ -121,7 +123,9 @@ struct AppearanceView: View {
             .padding(.leading, 20).padding(.bottom, 33)
         }
         .foregroundStyle(Color.ink)
+        .frame(maxWidth: .infinity)
         .frame(height: restTop + 16)
+        .clipped()
     }
 
     private var drawingStatus: some View {
@@ -177,6 +181,7 @@ struct AppearanceView: View {
                 .accessibilityIdentifier("robuxPill")
             }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 20).padding(.top, hunting ? -20 : 6)
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import SalBloxKit
+import CryptoKit
 
 enum BloxError: LocalizedError {
     case offline, busy, noUser, noPicture
@@ -18,8 +19,8 @@ enum BloxError: LocalizedError {
 }
 
 enum Roblox {
-    static func fetch(_ url: URL, post: Data? = nil) async throws -> Data {
-        var r = URLRequest(url: url, timeoutInterval: 20)
+    static func fetch(_ url: URL, post: Data? = nil, timeout: TimeInterval = 20) async throws -> Data {
+        var r = URLRequest(url: url, timeoutInterval: timeout)
         if let post {
             r.httpMethod = "POST"
             r.httpBody = post
@@ -93,14 +94,50 @@ enum Roblox {
         return Wardrobe(name: name, displayName: d["displayName"] as? String ?? name, items: items, look: Parse.look(data))
     }
 
+    /// A GET against the avatar service. It holds the account's cookie, so the app never has to talk to
+    /// avatar.roblox.com on its own (that call is the one that hangs on a fresh install). nil = no answer.
+    static func serviceGet(_ path: String, timeout: TimeInterval = 15) async -> Data? {
+        guard !service.isEmpty, let url = URL(string: service + path) else { return nil }
+        var r = URLRequest(url: url, timeoutInterval: timeout)
+        r.httpMethod = "GET"
+        guard let (data, reply) = try? await URLSession.shared.data(for: r),
+              (reply as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// A look the service already answered, kept on disk. The service renders a brand-new outfit in ~9 s,
+    /// so the same avatar asked for twice must come back at once the second time instead of hanging.
+    static let lookCache = Store.dir.appendingPathComponent("looks", isDirectory: true)
+
+    private static func lookKey(_ body: Data) -> String {
+        SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func forgetLook(_ body: Data) {
+        try? FileManager.default.removeItem(at: lookCache.appendingPathComponent(lookKey(body) + ".json"))
+    }
+
+    private static func cachedLook(_ key: String, fresh: TimeInterval = 1800) -> Look? {
+        let file = lookCache.appendingPathComponent(key + ".json")
+        guard let when = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date,
+              Date().timeIntervalSince(when) < fresh, let data = try? Data(contentsOf: file) else { return nil }
+        return Parse.look(data)
+    }
+
     static func look(_ body: Data) async throws -> Look {
+        let key = lookKey(body)
+        if let kept = cachedLook(key) { return kept }
         guard let url = URL(string: service + "/look") else { throw BloxError.said("The avatar service isn't set up in this build.") }
         var r = URLRequest(url: url, timeoutInterval: 90)
         r.httpMethod = "POST"
         r.httpBody = body
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guard let reply = try? await URLSession.shared.data(for: r) else { throw BloxError.offline }
-        if let look = Parse.look(reply.0) { return look }
+        if let look = Parse.look(reply.0) {
+            try? FileManager.default.createDirectory(at: lookCache, withIntermediateDirectories: true)
+            try? reply.0.write(to: lookCache.appendingPathComponent(key + ".json"), options: .atomic)
+            return look
+        }
         if let words = Parse.lookError(reply.0) { throw BloxError.said(words) }
         throw BloxError.said("The avatar service on your server isn't answering. Try again in a minute.")
     }
@@ -108,8 +145,11 @@ enum Roblox {
     // MARK: Users
 
     static func user(_ name: String) async throws -> Parse.User {
-        let body = try JSONSerialization.data(withJSONObject: ["usernames": [name], "excludeBannedUsers": true])
-        let data = try await fetch(URL(string: "https://users.roblox.com/v1/usernames/users")!, post: body)
+        let asked = name.trimmingCharacters(in: .whitespaces)
+        let escaped = asked.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? asked
+        if let data = await serviceGet("/user?name=" + escaped, timeout: 12), let u = Parse.user(data) { return u }
+        let body = try JSONSerialization.data(withJSONObject: ["usernames": [asked], "excludeBannedUsers": true])
+        let data = try await fetch(URL(string: "https://users.roblox.com/v1/usernames/users")!, post: body, timeout: 10)
         guard let u = Parse.user(data) else { throw BloxError.noUser }
         return u
     }
@@ -144,35 +184,31 @@ enum Roblox {
     }
 
     static func wearing(_ userId: Int64) async throws -> [Item] {
-        let worn = Parse.worn(try await fetch(URL(string: "https://avatar.roblox.com/v2/avatar/users/\(userId)/avatar")!))
+        // The service holds the cookie and already knows every asset's name and kind, so the whole
+        // wardrobe arrives in one round trip. Asking Roblox from the phone is what used to hang here.
+        if let data = await serviceGet("/wearing?userId=\(userId)", timeout: 20) {
+            let worn = Parse.worn(data)
+            if !worn.isEmpty { return await withThumbs(worn) }
+        }
+        let worn = Parse.worn(try await fetch(URL(string: "https://avatar.roblox.com/v2/avatar/users/\(userId)/avatar")!, timeout: 12))
+        guard !worn.isEmpty else { return [] }
+        // One bounded pass: whatever Roblox does not answer in time keeps the row the avatar gave us
+        // instead of leaving the screen spinning forever.
         var settled: [Int64: Item] = [:]
-        for round in 0..<2 {
-            let waiting = worn.filter { settled[$0.id] == nil }
-            if waiting.isEmpty { break }
-            if round > 0 { try? await Task.sleep(for: .seconds(2)) }
-            for chunk in stride(from: 0, to: waiting.count, by: 5).map({ Array(waiting[$0..<min($0 + 5, waiting.count)]) }) {
-                await withTaskGroup(of: Item?.self) { group in
-                    for base in chunk {
-                        group.addTask {
-                            do {
-                                guard var item = Parse.asset(try await fetch(URL(string: "https://economy.roblox.com/v2/assets/\(base.id)/details")!)) else { return base }
-                                item.wearing = true
-                                return item
-                            } catch BloxError.server {
-                                return base
-                            } catch {
-                                return nil              // busy or offline: try it again
-                            }
-                        }
+        for chunk in stride(from: 0, to: worn.count, by: 4).map({ Array(worn[$0..<min($0 + 4, worn.count)]) }) {
+            await withTaskGroup(of: (Int64, Item?).self) { group in
+                for base in chunk {
+                    group.addTask {
+                        guard let data = try? await fetch(URL(string: "https://economy.roblox.com/v2/assets/\(base.id)/details")!, timeout: 8),
+                              var item = Parse.asset(data) else { return (base.id, nil) }
+                        item.wearing = true
+                        return (base.id, item)
                     }
-                    for await item in group { if let item { settled[item.id] = item } }
                 }
+                for await (id, item) in group { if let item { settled[id] = item } }
             }
         }
-        guard worn.allSatisfy({ settled[$0.id] != nil }) else {
-            throw BloxError.said("Roblox was too busy to list everything that user wears. Try again in a minute.")
-        }
-        return await withThumbs(worn.compactMap { settled[$0.id] })
+        return await withThumbs(worn.map { settled[$0.id] ?? $0 })
     }
 
     // MARK: Catalog

@@ -12,6 +12,10 @@ final class Store: ObservableObject {
     @Published private(set) var saveProblem = ""
     @Published private(set) var undone: [[String]] = []
     @Published private(set) var redone: [[String]] = []
+    /// No profile.json yet (or a bare "Player1" with nothing in it): the first screen has to ask for a name.
+    @Published private(set) var needsName = false
+    /// The account the avatar service is logged into, offered as the default on that first screen.
+    @Published private(set) var serverName: String?
 
     static let dir: URL = {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -25,7 +29,8 @@ final class Store: ObservableObject {
     init() {
         var loaded = Profile()
         var problem = ""
-        if let data = try? Data(contentsOf: Self.profileFile) {
+        let stored = try? Data(contentsOf: Self.profileFile)
+        if let data = stored {
             if let p = Profile.load(data) {
                 loaded = p
             } else {
@@ -42,9 +47,26 @@ final class Store: ObservableObject {
                 if await AvatarScene.prepare() { modelVersion = 1 }
             }
         }
-        if profile.items.isEmpty || profile.username == "Player1" || profile.username.isEmpty {
+        needsName = stored == nil || profile.username.isEmpty
+            || (profile.username == "Player1" && profile.items.isEmpty)
+        if needsName {
+            Task { serverName = await Roblox.me()?.name }     // prefilled on the first screen, never applied behind the user's back
+        } else if profile.items.isEmpty || profile.username == "Player1" {
             Task { await self.firstRun() }
         }
+    }
+
+    /// The onboarding name: written to profile.json at once, so a slow avatar can never lose it.
+    func setName(_ raw: String) {
+        let clean = String(raw.trimmingCharacters(in: .whitespaces).prefix(20))
+        guard !clean.isEmpty else { return }
+        profile.username = clean
+        if profile.displayName.isEmpty || profile.displayName == "Player1" || profile.displayName == "Player" {
+            profile.displayName = clean
+        }
+        if profile.robux == 0 { profile.robux = 100_000 }
+        needsName = false
+        saveNow()
     }
 
     /// A brand-new install has no name, no Robux and no wardrobe. The avatar service knows whose
@@ -276,18 +298,35 @@ final class Store: ObservableObject {
 
     func copyAvatar(from username: String) async throws {
         guard !drawing else { throw BloxError.said("The avatar is still being drawn. Try again in a moment.") }
+        let asked = username.trimmingCharacters(in: .whitespaces)
+        guard !asked.isEmpty else { throw BloxError.noUser }
+        let user = try await Roblox.user(asked)
+        // The name lands in profile.json the moment it is known, so a slow render can never cost it again.
+        if profile.username.isEmpty || profile.username == "Player1" {
+            profile.username = user.name
+            profile.displayName = user.displayName
+            saveNow()
+        }
         drawing = true
         defer { drawing = false }
-        let user = try await Roblox.user(username)
-        async let asked = Roblox.look(lookRequest(user: user.name))
-        async let worn = Roblox.wearing(user.id)
-        let (look, items) = try await (asked, worn)
-        try await install(look)
-        profile.definition = look.definition
-        profile.adopt(copiedItems: items)
-        profile.drawn = drawSignature(profile.items, profile.definition)
-        undone = []
-        redone = []
+        async let requested = Roblox.look(lookRequest(user: user.name))
+        let items = (try? await Roblox.wearing(user.id)) ?? []
+        func adopt(_ look: Look) async throws {
+            try await install(look)
+            profile.definition = look.definition
+            profile.adopt(copiedItems: items)
+            profile.drawn = drawSignature(profile.items, profile.definition)
+            undone = []
+            redone = []
+        }
+        do {
+            try await adopt(requested)
+        } catch {
+            // a look served from the on-disk cache can point at a model the service has swept away:
+            // drop it and ask once more, for real, instead of failing where the user can see it
+            Roblox.forgetLook(lookRequest(user: user.name))
+            try await adopt(Roblox.look(lookRequest(user: user.name)))
+        }
     }
 
     @discardableResult
