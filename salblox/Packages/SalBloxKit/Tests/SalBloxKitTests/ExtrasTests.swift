@@ -14,7 +14,7 @@ final class ExtrasTests: XCTestCase {
         XCTAssertEqual(p.buy(hat), .alreadyOwned)                       // not charged twice
         XCTAssertEqual(p.robux, 700)
         XCTAssertEqual(p.buy(Item(id: 2, name: "Dominus", price: 701)), .tooExpensive)
-        XCTAssertEqual(p.buy(Item(id: 3, name: "Gone", price: nil)), .offSale)
+        XCTAssertEqual(p.buy(Item(id: 3, name: "Gone", price: nil)), .bought)     // no listed price: free to take
         XCTAssertEqual(p.robux, 700)
         XCTAssertEqual(p.items.count, 1)                                // neither refusal added anything
         XCTAssertEqual(p.buy(Item(id: 4, name: "Exact", price: 700)), .bought)

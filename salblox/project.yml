@@ -33,7 +33,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
-        BloxAPI: https://justsal.xyz/blox-api/KEY
+        BloxAPI: http://94.156.114.31:8099
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
   SalBloxUITests:
     type: bundle.ui-testing
     platform: iOS
