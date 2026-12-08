@@ -64,6 +64,13 @@ struct MirrorWebView: UIViewRepresentable {
         // so the title block goes and the feed moves up under the bar.
         '#HomeContainer>.section:first-of-type{display:none!important}',
         '#HomeContainer{margin-top:0!important;padding-top:0!important}',
+        // The feed's own wrapper still carries a 24 px top padding for that title row, so with
+        // the row hidden a bare white band was left between the bar and "Recommended For You"
+        // (measured: first glyph at y=94.7 with a 48 px header, i.e. ~47 px of nothing). The
+        // app's home starts under the bar, so the padding goes — scoped to the page that has a
+        // HomeContainer, because /catalog and /users/profile use that same wrapper for their
+        // own first row and need it.
+        '#container-main>.content:has(#HomeContainer){padding-top:0!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
