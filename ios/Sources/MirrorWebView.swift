@@ -68,7 +68,10 @@ struct MirrorWebView: UIViewRepresentable {
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
         'a[href^="roblox://"],a[href*="itunes.apple.com"],a[href*="play.google.com"],',
-        'a[href*="roblox.com/mobile"]{display:none!important}'
+        'a[href*="roblox.com/mobile"]{display:none!important}',
+        // The browser's own "Skip to Main Content" escape hatch. A native screen has no such
+        // control, and VoiceOver reads it out as the first element of every page.
+        '.skip-link,[class*="skip-to"],a[href="#main"],a[href="#content"]{display:none!important}'
       ].join('');
       (document.head || document.documentElement).appendChild(style);
 
@@ -144,9 +147,19 @@ struct MirrorWebView: UIViewRepresentable {
         }
       }
 
+      // The mobile site's skip control is a <button> with no distinguishing class in some
+      // builds, so match its own label as well; it is the first thing VoiceOver lands on.
+      function hideSkipLink() {
+        var nodes = document.querySelectorAll('a,button');
+        for (var i = 0; i < nodes.length; i++) {
+          if (text(nodes[i]) === 'skip to main content') { hide(nodes[i]); }
+        }
+      }
+
       function sweep() {
         hideUpsell();
         hideCookieBanner();
+        hideSkipLink();
       }
 
       sweep();
