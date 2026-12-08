@@ -1,0 +1,79 @@
+name: SalBlox IPA
+
+on:
+  push:
+    branches: [ salblox ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: salblox
+        run: xcodegen generate
+
+      - name: Build (no signing)
+        working-directory: salblox
+        run: |
+          set -o pipefail
+          xcodebuild -project SalBlox.xcodeproj -scheme SalBlox \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log
+
+      - name: Publish compiler errors
+        if: failure()
+        run: |
+          tail -n 500 salblox/build.log > build-errors.txt || true
+          grep -E "error:" build-errors.txt | head -40 || true
+
+      - name: Release failure log
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: salblox-errors-${{ github.run_number }}
+          name: SalBlox build ${{ github.run_number }} failed
+          body: "xcodebuild output tail for a failed SalBlox build."
+          files: build-errors.txt
+
+      - name: Package IPA
+        if: success()
+        run: |
+          mkdir -p Payload
+          cp -R salblox/build/Build/Products/Release-iphoneos/SalBlox.app Payload/
+          zip -qry SalBlox.ipa Payload
+          ls -lh SalBlox.ipa
+          echo "--- plist ---"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/SalBlox.app/Info.plist || true
+          echo "--- binary ---"
+          ls -lh Payload/SalBlox.app/SalBlox
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SalBlox-ipa
+          path: SalBlox.ipa
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: salblox-${{ github.run_number }}
+          name: SalBlox build ${{ github.run_number }}
+          files: SalBlox.ipa
