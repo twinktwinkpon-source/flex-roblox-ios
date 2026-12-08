@@ -37,14 +37,32 @@ struct FlexRobloxApp: App {
     }
 
     static func applyTabBarAppearance() {
-        let bar = UIColor(red: 0.094, green: 0.102, blue: 0.110, alpha: 1.0)
+        // The bar follows the tab, the way the app's own bar follows the theme: the three web
+        // tabs are light pages (`preferredColorScheme(.light)`), so a permanently dark bar read
+        // as a black strip bolted under a website; the Robux screen is dark and keeps it dark.
+        // A dynamic colour resolves against the view's trait collection, which inherits the
+        // window's override — one appearance object, two correct looks.
+        let bar = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.094, green: 0.102, blue: 0.110, alpha: 1.0)
+                : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        }
         let accent = UIColor(red: 0.0, green: 0.64, blue: 1.0, alpha: 1.0)
-        let idle = UIColor(white: 1.0, alpha: 0.45)
+        let idle = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1.0, alpha: 0.45)
+                : UIColor(white: 0.38, alpha: 1.0)
+        }
+        let hairline = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1.0, alpha: 0.10)
+                : UIColor(white: 0.0, alpha: 0.12)
+        }
 
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
         appearance.backgroundColor = bar
-        appearance.shadowColor = UIColor(white: 1.0, alpha: 0.10)
+        appearance.shadowColor = hairline
         appearance.backgroundEffect = nil
 
         for item in [appearance.stackedLayoutAppearance,
@@ -129,13 +147,13 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             page("home")
-                .tabItem { Label("Главная", systemImage: "house.fill") }
+                .tabItem { Label("Home", systemImage: "house.fill") }
                 .tag(0)
 
             // A shopping bag, not a grid: the grid glyph read as "apps" in the bar, and the
             // Roblox app's Marketplace tab is a store.
             page("catalog")
-                .tabItem { Label("Маркетплейс", systemImage: "bag.fill") }
+                .tabItem { Label("Marketplace", systemImage: "bag.fill") }
                 .tag(1)
 
             // The mobile site has no avatar editor: roblox.com answers /my/avatar with "To change
@@ -144,7 +162,7 @@ struct RootView: View {
             // avatar page (3D render, Currently Wearing, badges) is the only mobile surface, so the
             // Аватар tab is that page — the avatar the app is showing, not a repainted imitation.
             page("users/profile")
-                .tabItem { Label("Аватар", systemImage: "person.fill") }
+                .tabItem { Label("Avatar", systemImage: "person.fill") }
                 .tag(2)
 
             WalletView(base: base)

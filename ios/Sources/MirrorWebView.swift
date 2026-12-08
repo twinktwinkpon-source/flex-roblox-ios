@@ -59,6 +59,11 @@ struct MirrorWebView: UIViewRepresentable {
         '.navbar-fixed-top.rbx-header{height:48px!important}',
         '.navbar-fixed-top.rbx-header>.container-fluid{height:48px!important}',
         '#container-main.container-main{margin-top:48px!important}',
+        // The home feed is a web page and says so: a 44 px "Home" title in a 53 px block above
+        // the first row of tiles. The app's home has no such header — it is the feed itself —
+        // so the title block goes and the feed moves up under the bar.
+        '#HomeContainer>.section:first-of-type{display:none!important}',
+        '#HomeContainer{margin-top:0!important;padding-top:0!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
