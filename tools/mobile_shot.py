@@ -155,6 +155,11 @@ def main():
     ap.add_argument("--height", type=int, default=844)
     ap.add_argument("--dark", action="store_true")
     ap.add_argument("--ua", choices=["mobile", "desktop"], default="mobile")
+    ap.add_argument("--warm", action="store_true",
+                    help="navigate once before measuring: the first load in a cold profile "
+                         "renders an empty shell through the local proxy (the connection is "
+                         "dropped while the bundle set is fetched), which reads as a blank "
+                         "mirror on every route. The second load is the honest picture.")
     ap.add_argument("--js", default=None, help="extra expression to evaluate and print")
     ap.add_argument("--css", default=None,
                     help="extra CSS applied after the app script (try a change before shipping it)")
@@ -174,7 +179,10 @@ def main():
         c = CDP(port)
         c.send("Page.enable")
         c.send("Runtime.enable")
-        c.send("Network.enable")
+        # Network.enable is deliberately NOT called: switching the Network domain on turns the
+        # renderer's cache off, so every one of Roblox's ~120 bundles is re-fetched through the
+        # slow local proxy on each load and the page is still a white shell when the wait is
+        # over. The resource report below reads performance entries, which need no domain.
         c.send("Emulation.setDeviceMetricsOverride", width=args.width, height=args.height,
                deviceScaleFactor=3, mobile=True, screenWidth=args.width, screenHeight=args.height)
         ua = UA if args.ua == "mobile" else (
@@ -188,6 +196,13 @@ def main():
             c.send("Emulation.setEmulatedMedia",
                    features=[{"name": "prefers-color-scheme", "value": "dark"}])
         url = args.route if args.route.startswith("http") else BASE + "/" + args.route.lstrip("/")
+        if args.warm:
+            # One throwaway navigation: it pulls the bundle set into the profile's cache. The
+            # measurement below is the second paint, which is what a phone that already has the
+            # app open sees — and it stops a cold-start blank from being reported as a broken
+            # mirror.
+            c.send("Page.navigate", url=url)
+            time.sleep(8)
         c.send("Page.navigate", url=url)
         time.sleep(args.wait)
 

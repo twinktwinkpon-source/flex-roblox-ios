@@ -119,6 +119,14 @@ struct MirrorWebView: UIViewRepresentable {
           var el = shallow[i];
           if (el.getAttribute('data-flex-app-shell') === '1') { continue; }
           if (text(el).indexOf(line) < 0) { continue; }
+          // The page shell carries the same sentence in its alert slot at document end, while
+          // the feed has not painted yet — so "short box that mentions cookies" also matched the
+          // whole main column, hid it for good, and the feed then rendered into a display:none
+          // parent: a white page behind the header on every tab. Anything holding the page body,
+          // or carrying a paragraph's worth of text, is not the consent sheet.
+          var main = document.getElementById('container-main');
+          if (main && (el === main || el.contains(main))) { continue; }
+          if (text(el).length > 700) { continue; }
           if (!pinned(el) && el.getBoundingClientRect().height > 500) { continue; }
           hide(el);
           return;
