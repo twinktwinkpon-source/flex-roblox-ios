@@ -77,3 +77,8 @@ struct RobloxWebView: UIViewRepresentable {
     })();
     """
 }
+
+extension Notification.Name {
+    static let flexOpenRobux = Notification.Name("flexOpenRobux")
+    static let flexBalanceChanged = Notification.Name("flexBalanceChanged")
+}
