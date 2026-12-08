@@ -206,8 +206,11 @@ struct MirrorWebView: UIViewRepresentable {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.showsVerticalScrollIndicator = false
         web.scrollView.showsHorizontalScrollIndicator = false
-        web.scrollView.minimumZoomScale = 0.5
-        web.scrollView.maximumZoomScale = 2.0
+        // No browser pinch-zoom: iOS Safari ignores `user-scalable=no`, and this scroll view is
+        // the app's screen, not a page in a browser. A two-finger pinch that enlarges a card grid
+        // is the single clearest "this is a website" tell left after the chrome is gone.
+        web.scrollView.minimumZoomScale = 1.0
+        web.scrollView.maximumZoomScale = 1.0
         web.scrollView.keyboardDismissMode = .onDrag
 
         // Pull to refresh keeps the page current without a reload button in the chrome.
@@ -226,6 +229,9 @@ struct MirrorWebView: UIViewRepresentable {
         let bed = UIColor(red: 247.0 / 255.0, green: 247.0 / 255.0, blue: 248.0 / 255.0, alpha: 1)
         web.backgroundColor = bed
         web.scrollView.backgroundColor = bed
+        // The strip behind the page while it is still loading and in the overscroll gap. UIKit's
+        // default is a translucent grey that reads as a browser's canvas showing through.
+        web.underPageBackgroundColor = bed
         web.load(URLRequest(url: url))
         context.coordinator.web = web
         context.coordinator.epoch = epoch
