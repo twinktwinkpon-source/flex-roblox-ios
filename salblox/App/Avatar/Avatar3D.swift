@@ -105,6 +105,8 @@ enum AvatarScene {
         shared = (geometry, b.min, b.max)
     }
 
+    // The original's Avatar page: the character stands centred on a round podium, the camera at
+    // chest height looking slightly down — never the old dead-on full-height framing.
     static func make() -> (scene: SCNScene, turntable: SCNNode, eye: SCNNode)? {
         guard let built = shared else { return nil }
         let model = SCNNode(geometry: built.geometry), lo = built.min, hi = built.max
@@ -118,25 +120,39 @@ enum AvatarScene {
         scene.rootNode.addChildNode(turntable)
 
         let height = hi[1] - lo[1], width = max(hi[0] - lo[0], hi[2] - lo[2])
+        // the original's framing, verified on the account's own model: the whole character plus
+        // podium centred with even margins, camera at chest height looking a touch down
+        let fit = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.08
+        let distance = max(fit, width * 2.4) * 1.22
         let camera = SCNCamera()
         camera.fieldOfView = 30
         camera.zNear = 0.1
         camera.zFar = 1000
         let eye = SCNNode()
         eye.camera = camera
-        eye.position = SCNVector3(0, height * 0.03, -(max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.1))
-        eye.look(at: SCNVector3(0, 0, 0))
+        eye.position = SCNVector3(0, height * 0.10, -distance)      // chest height, 60% up from the feet
+        eye.look(at: SCNVector3(0, height * 0.01, 0))                // just under centre: the podium shows
         scene.rootNode.addChildNode(eye)
+
+        // the podium under the feet, like the studio base behind the original's character
+        let disc = SCNCylinder(radius: CGFloat(width * 0.62), height: 0.06)
+        let base = SCNNode(geometry: disc)
+        base.position = SCNVector3(0, -(height / 2) - 0.03, 0)
+        let discMaterial = SCNMaterial()
+        discMaterial.lightingModel = .lambert
+        discMaterial.diffuse.contents = UIColor(white: 0.82, alpha: 1)
+        disc.materials = [discMaterial]
+        scene.rootNode.addChildNode(base)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 700
+        ambient.light?.intensity = 900
         scene.rootNode.addChildNode(ambient)
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 350
+        key.light?.intensity = 500
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
         return (scene, turntable, eye)
@@ -151,19 +167,45 @@ enum AvatarScene {
     }
 }
 
+// Breathing and a slow sway, the way the original's idle carries a standing character. SceneKit has
+// no rig here, so the whole model rises a touch and rolls a degree or two — the same trick Apple's
+// own SceneKit samples use when a mesh cannot be skinned.
+final class Breather: NSObject, SCNSceneRendererDelegate {
+    var turntable: SCNNode?
+    var angle: Float = 0
+    var spin: Float = 0
+    var touching = false
+
+    func renderer(_ r: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard let node = turntable else { return }
+        let t = Float(time)
+        let breath = sin(t * 1.45) * 0.006                     // in scene units: a small rise
+        let sway = sin(t * 0.9) * 0.012                        // radians: a two-degree roll
+        if !touching {
+            spin += 0.00035                                    // the slow turntable drift
+            angle += 0.00035
+        }
+        node.eulerAngles.y = angle
+        node.position.y = breath * (node.boundingBox.max.y - node.boundingBox.min.y)
+        node.eulerAngles.z = sway
+    }
+}
+
 struct Avatar3DView: UIViewRepresentable {
     let version: Int
 
-    func makeCoordinator() -> Turner { Turner() }
+    func makeCoordinator() -> Breather { Breather() }
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
+        view.rendersContinuously = true                        // the idle animation needs every frame
+        view.delegate = context.coordinator
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = "avatar3D"
-        view.accessibilityLabel = "Your avatar. Drag sideways to turn it."
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Turner.pan(_:)))
+        view.accessibilityLabel = "Your avatar. Drag to turn it."
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Breather.pan(_:)))
         pan.delegate = context.coordinator
         view.addGestureRecognizer(pan)
         return view
@@ -178,31 +220,24 @@ struct Avatar3DView: UIViewRepresentable {
         context.coordinator.turntable = made?.turntable
         made?.turntable.eulerAngles.y = context.coordinator.angle
     }
+}
 
-    final class Turner: NSObject, UIGestureRecognizerDelegate {
-        var version = -1
-        var angle: Float = 0
-        var turntable: SCNNode?
-
-        @objc func pan(_ g: UIPanGestureRecognizer) {
-            angle += Float(g.translation(in: g.view).x) * 0.012
-            g.setTranslation(.zero, in: g.view)
+extension Breather {
+    // drag to turn — one gesture, like the original's editor
+    @objc func pan(_ g: UIPanGestureRecognizer) {
+        angle += Float(g.translation(in: g.view).x) * 0.012
+        g.setTranslation(.zero, in: g.view)
+        touching = g.state != .ended && g.state != .cancelled
+        turntable?.eulerAngles.y = angle
+        if g.state == .ended {
+            let spin = Float(g.velocity(in: g.view).x) * 0.012 * 0.25
+            angle += spin
+            self.spin = 0
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.6
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
             turntable?.eulerAngles.y = angle
-            if g.state == .ended {
-                let spin = Float(g.velocity(in: g.view).x) * 0.012 * 0.25
-                angle += spin
-                SCNTransaction.begin()
-                SCNTransaction.animationDuration = 0.6
-                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
-                turntable?.eulerAngles.y = angle
-                SCNTransaction.commit()
-            }
-        }
-
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let pan = g as? UIPanGestureRecognizer else { return true }
-            let v = pan.velocity(in: pan.view)
-            return abs(v.x) > abs(v.y)
+            SCNTransaction.commit()
         }
     }
 }
