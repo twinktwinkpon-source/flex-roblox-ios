@@ -121,7 +121,7 @@ class CDP:
                 pages = [t for t in data if t.get("type") == "page"]
                 if pages:
                     self.ws = websocket.create_connection(pages[0]["webSocketDebuggerUrl"],
-                                                          timeout=30, max_size=64 * 1024 * 1024)
+                                                          timeout=120, max_size=64 * 1024 * 1024)
                     self.n = 0
                     return
             except Exception:
