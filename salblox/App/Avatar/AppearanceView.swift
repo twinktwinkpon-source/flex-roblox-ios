@@ -80,7 +80,12 @@ struct AppearanceView: View {
                 sheet.frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
                 if hunting && composing { searchPage.frame(width: geo.size.width).zIndex(5) }
             }
-            .frame(width: geo.size.width, alignment: .top)
+            // The stack must own the WHOLE screen, not just its tallest child. The sheet is offset
+            // down by `top`, so the ZStack's own height is only `geo.height - top`; clipping to that
+            // cut the sheet off at its own top edge and left a strip of handle+tabs over the avatar
+            // (the "curtain" over the shelf). Pinning the height to geo.size keeps the clip at the
+            // screen edge, which is all it was ever for (a wide sheet must not paint past the bezel).
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .clipped()
         }
         .background(Color.bg)
@@ -340,10 +345,15 @@ struct AppearanceView: View {
                 if customize { shelfTabs } else { categoryTabs; subTabs }
                 if hunting && !query.isEmpty && !topics.isEmpty { refineChips }
             }
+            // The tab strip is a bar, not part of the shelf: opaque and above the scroll, so the
+            // grid can never slide under the segment/category row while the sheet is dragged.
+            .background(Color.bg)
+            .zIndex(1)
             .simultaneousGesture(sheetDrag)
             ScrollView {
                 if customize { inventory } else { marketplace }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
             .refreshable { if !customize { await load() } }
             if let t = store.trial, !customize { trialBar(t) }
         }
