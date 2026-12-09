@@ -208,7 +208,6 @@ struct Avatar3DView: UIViewRepresentable {
         view.rendersContinuously = true                        // the idle animation needs every frame
         view.scene = nil
         view.delegate = context.coordinator                    // the idle tick, frame by frame
-        view.playing = true
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = "avatar3D"
         view.accessibilityLabel = "Your avatar. Drag to turn it."
