@@ -70,7 +70,8 @@ final class SalBloxShots: XCTestCase {
         sleep(2)
         let a = app.screenshot(), band = avatarBand(screen)
         shot("03 idle a")
-        sleep(1.2)
+        sleep(1)                              // sleep() takes whole seconds; 1.2 s is not one of them
+        usleep(200_000)
         let b = app.screenshot()
         shot("04 idle b")
         let moved = pixelDiff(a, b, band: band)
