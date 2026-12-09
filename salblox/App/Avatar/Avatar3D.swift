@@ -338,7 +338,7 @@ enum AvatarScene {
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
-    var version = -1                 // which store.modelVersion the view already shows
+    var shownVersion = -1            // which store.modelVersion the view already shows
     var touching = false
     private var last: TimeInterval = 0
     weak var view: SCNView?
@@ -389,8 +389,8 @@ struct Avatar3DView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        guard context.coordinator.version != version else { return }
-        context.coordinator.version = version
+        guard context.coordinator.shownVersion != version else { return }
+        context.coordinator.shownVersion = version
         if let stage = context.coordinator.stage, AvatarScene.refresh(into: stage) {
             // a new outfit on the SAME scene: only the character changes
             stage.turntable.eulerAngles.y = context.coordinator.angle
