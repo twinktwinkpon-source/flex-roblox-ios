@@ -107,16 +107,19 @@ enum AvatarScene {
 
     // The original's Avatar page: the character stands centred on a round podium, the camera at
     // chest height looking slightly down — never the old dead-on full-height framing.
-    static func make() -> (scene: SCNScene, turntable: SCNNode, eye: SCNNode)? {
+    // The app pins `.dark` on the whole tree (SalBloxApp), so the stage defaults to its dark room;
+    // the parameter exists so a light stage stays possible instead of being a rewrite.
+    static func make(style: UIUserInterfaceStyle = .dark) -> (scene: SCNScene, turntable: SCNNode, eye: SCNNode)? {
         guard let built = shared else { return nil }
         let model = SCNNode(geometry: built.geometry), lo = built.min, hi = built.max
         guard hi[1] > lo[1] else { return nil }
         model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
         let turntable = SCNNode()
         turntable.addChildNode(model)
+        let dark = style == .dark
 
         let scene = SCNScene()
-        scene.background.contents = studioGradient()
+        scene.background.contents = studioGradient(dark: dark)
         scene.rootNode.addChildNode(turntable)
 
         let height = hi[1] - lo[1], width = max(hi[0] - lo[0], hi[2] - lo[2])
@@ -140,7 +143,7 @@ enum AvatarScene {
         base.position = SCNVector3(0, -(height / 2) - 0.03, 0)
         let discMaterial = SCNMaterial()
         discMaterial.lightingModel = .lambert
-        discMaterial.diffuse.contents = UIColor(white: 0.82, alpha: 1)
+        discMaterial.diffuse.contents = dark ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.82, alpha: 1)
         disc.materials = [discMaterial]
         scene.rootNode.addChildNode(base)
 
@@ -149,12 +152,14 @@ enum AvatarScene {
         let floor = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
         let fm = SCNMaterial()
         fm.lightingModel = .lambert
-        fm.diffuse.contents = UIColor.systemBackground.resolvedColor(with: UITraitCollection.current)
+        fm.diffuse.contents = dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.93, alpha: 1)
         fm.isDoubleSided = true
         floor.materials = [fm]
         let floorNode = SCNNode(geometry: floor)
         floorNode.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-        floorNode.position = SCNVector3(0, 0, 0)
+        // At the feet, not at the model's centre: y=0 is waist height once the rig is recentred,
+        // and a floor there cuts the character in half (the podium was buried under it).
+        floorNode.position = SCNVector3(0, -(height / 2) - 0.06, 0)
         floorNode.renderingOrder = -10
         scene.rootNode.addChildNode(floorNode)
 
@@ -174,19 +179,17 @@ enum AvatarScene {
 
     // MARK: studio
 
-    /// A white-to-lilac gradient, drawn once and handed to SceneKit as the scene's sky.
-    private static func studioGradient() -> UIImage {
+    /// A flat two-stop backdrop, drawn once and handed to SceneKit as the scene's sky. It follows
+    /// the app theme: near-white in light mode, near-black in dark — the original's avatar stage
+    /// sits on the page background, so a fixed white room in dark mode reads as a broken screen.
+    private static func studioGradient(dark: Bool) -> UIImage {
         let size = CGSize(width: 6, height: 256)
         return UIGraphicsImageRenderer(size: size).image { ctx in
+            let top = dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.97, alpha: 1)
+            let bottom = dark ? UIColor(white: 0.05, alpha: 1) : UIColor(white: 1, alpha: 1)
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  // Follows the app theme: light in light mode, near-black in dark, exactly like the
-                // original's avatar stage which sits on the page background.
-                let traits = UITraitCollection.current
-                let top = UIColor.secondarySystemBackground.resolvedColor(with: traits)
-                let bottom = UIColor.systemBackground.resolvedColor(with: traits)
-                let g = CGGradient(colorsSpace: space, colors: [
-                    top.cgColor, bottom.cgColor
-                  ] as CFArray, locations: [0, 1]) else { return }
+                  let g = CGGradient(colorsSpace: space, colors: [top.cgColor, bottom.cgColor] as CFArray,
+                                     locations: [0, 1]) else { return }
             ctx.cgContext.drawLinearGradient(g, start: .zero,
                                              end: CGPoint(x: 0, y: size.height), options: [])
         }
