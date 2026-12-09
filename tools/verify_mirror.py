@@ -224,7 +224,10 @@ def main() -> int:
 
     failures, report = [], {}
     for route in args.routes:
-        tag = route.strip("/").replace("/", "-") or "home"
+        # A route can carry a query (`/catalog?Category=1`); '?' and '&' are not legal in a Windows
+        # file name, and the tag lands in the PNG name — sanitise it or the before shot dies with
+        # OSError 22 before the page is even measured.
+        tag = re.sub(r"[^A-Za-z0-9_.-]+", "_", route.strip("/")) or "root"
         send("Page.navigate", url=local + route)
         time.sleep(args.settle)
         before = ev(MEASURE)

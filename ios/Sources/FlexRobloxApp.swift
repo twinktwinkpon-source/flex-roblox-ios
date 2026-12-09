@@ -167,7 +167,7 @@ struct RootView: View {
             // is a fixed two-column layout that is cut in half at phone width. The account's own
             // avatar page (3D render, Currently Wearing, badges) is the only mobile surface, so the
             // Аватар tab is that page — the avatar the app is showing, not a repainted imitation.
-            page("users/profile")
+            page("users/profile", ua: MirrorWebView.desktopUserAgent)
                 .tabItem { Label("Avatar", systemImage: "person.fill") }
                 .tag(2)
 
@@ -187,8 +187,8 @@ struct RootView: View {
     /// Full bleed inside the app chrome: the page owns every pixel between the status bar and the
     /// opaque tab bar, so nothing of it is hidden behind either. The bed is the header tint, not
     /// black: a black bed flashes between the tab bar and a white page while the document loads.
-    private func page(_ route: String) -> some View {
-        MirrorWebView(url: RootView.url(route, base: base), epoch: webEpoch)
+    private func page(_ route: String, ua: String = MirrorWebView.mobileUserAgent) -> some View {
+        MirrorWebView(url: RootView.url(route, base: base), epoch: webEpoch, userAgent: ua)
             .background(RootView.headerTint)
     }
 

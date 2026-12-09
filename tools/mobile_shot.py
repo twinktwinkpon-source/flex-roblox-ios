@@ -155,6 +155,10 @@ def main():
     ap.add_argument("--height", type=int, default=844)
     ap.add_argument("--dark", action="store_true")
     ap.add_argument("--ua", choices=["mobile", "desktop"], default="mobile")
+    ap.add_argument("--ua-string", default=None,
+                    help="raw User-Agent header, overriding --ua; use it to test a UA the app "
+                         "ships (e.g. the macOS Safari string the Avatar tab sends) without "
+                         "editing the shell first")
     ap.add_argument("--warm", action="store_true",
                     help="navigate once before measuring: the first load in a cold profile "
                          "renders an empty shell through the local proxy (the connection is "
@@ -185,12 +189,12 @@ def main():
         # over. The resource report below reads performance entries, which need no domain.
         c.send("Emulation.setDeviceMetricsOverride", width=args.width, height=args.height,
                deviceScaleFactor=3, mobile=True, screenWidth=args.width, screenHeight=args.height)
-        ua = UA if args.ua == "mobile" else (
+        ua = args.ua_string or (UA if args.ua == "mobile" else (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+            "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"))
         c.send("Emulation.setUserAgentOverride",
                userAgent=ua,
-               platform="iPhone" if args.ua == "mobile" else "Win32",
+               platform=("iPhone" if args.ua == "mobile" else "Win32") if not args.ua_string else "",
                acceptLanguage="en-US,en")
         if args.dark:
             c.send("Emulation.setEmulatedMedia",

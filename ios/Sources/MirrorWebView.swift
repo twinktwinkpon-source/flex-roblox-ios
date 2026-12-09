@@ -20,10 +20,43 @@ struct MirrorWebView: UIViewRepresentable {
     /// until the user pulled to refresh; a new epoch reloads the page with the current one.
     var epoch: Int = 0
 
+    /// Which build of the site this tab asks for. Default is the phone one — that is the product
+    /// UI on Home and Marketplace. The profile tab is the exception: roblox.com's **mobile**
+    /// profile is a lite template that never mounts the avatar, the display name, the bio or
+    /// "Currently Wearing" (measured with the app script injected: bodyHeight 1069, page text
+    /// reduced to `3D / 0 Friends / 0 Followers / 0 Following`, the rest of the screen white),
+    /// while the same route asked for as a desktop browser mounts all of it in one column at
+    /// 390 px (scrollWidth 390, «Currently Wearing» carousel, 3D render painted). A blank tab
+    /// reads as a broken app, so that one tab asks for the desktop build instead of repainting
+    /// the page natively.
+    var userAgent: String = MirrorWebView.mobileUserAgent
+
     /// iPhone Safari. roblox.com answers this with its mobile layout — the same one the phone
     /// browser gets — instead of the desktop build, which reads as a website in a frame.
     static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
         + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+    /// Desktop Safari, for the one route whose mobile template is an empty shell (see `userAgent`).
+    /// Safari rather than Chrome because the view is WebKit.
+    static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+    /// Site templates are chosen in JavaScript from `navigator.userAgent`, not only from the
+    /// request header: the same URL returns one HTML shell either way (no profile markup in the
+    /// response at all — it is mounted client-side), and the phone build then renders the empty
+    /// lite page. `customUserAgent` does change `navigator.userAgent` for the document, but the
+    /// value is redefined here as well, before any page script runs, so the desktop template is
+    /// picked on the very first bundle rather than after a mismatch.
+    static let desktopUAOverrideScript = """
+    (function () {
+      try {
+        var ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+               + '(KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+        Object.defineProperty(navigator, 'userAgent', { get: function () { return ua; } });
+        Object.defineProperty(navigator, 'platform', { get: function () { return 'MacIntel'; } });
+      } catch (e) {}
+    })();
+    """
 
     /// Runs in every frame at document end, and again whenever the Next.js router paints new
     /// nodes: the cookie banner, the footer and the app upsell are hidden, the page is made
@@ -225,13 +258,18 @@ struct MirrorWebView: UIViewRepresentable {
         config.defaultWebpagePreferences = prefs
 
         let controller = WKUserContentController()
+        if userAgent == MirrorWebView.desktopUserAgent {
+            controller.addUserScript(WKUserScript(source: MirrorWebView.desktopUAOverrideScript,
+                                                  injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true))
+        }
         controller.addUserScript(WKUserScript(source: MirrorWebView.appShellScript,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: false))
         config.userContentController = controller
 
         let web = WKWebView(frame: .zero, configuration: config)
-        web.customUserAgent = MirrorWebView.mobileUserAgent
+        web.customUserAgent = userAgent
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
 
