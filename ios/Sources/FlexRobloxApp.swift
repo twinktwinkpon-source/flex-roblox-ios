@@ -152,7 +152,13 @@ struct RootView: View {
 
             // A shopping bag, not a grid: the grid glyph read as "apps" in the bar, and the
             // Roblox app's Marketplace tab is a store.
-            page("catalog")
+            //
+            // `Category=1` is the store's own default shelf. Bare /catalog opens on the search
+            // field with an empty query, and the page then sits on its skeleton grid forever —
+            // measured on the mobile page: 7567 px of grey placeholder cards, zero item names
+            // (the text was one ARIA status line). The real app's Marketplace opens on items, so
+            // the tab asks for the featured shelf: 8268 px, real tiles with names and prices.
+            page("catalog?Category=1")
                 .tabItem { Label("Marketplace", systemImage: "bag.fill") }
                 .tag(1)
 
@@ -182,7 +188,18 @@ struct RootView: View {
     /// opaque tab bar, so nothing of it is hidden behind either. The bed is the header tint, not
     /// black: a black bed flashes between the tab bar and a white page while the document loads.
     private func page(_ route: String) -> some View {
-        MirrorWebView(url: base.appendingPathComponent(route), epoch: webEpoch)
+        MirrorWebView(url: RootView.url(route, base: base), epoch: webEpoch)
             .background(RootView.headerTint)
+    }
+
+    /// `appendingPathComponent` percent-escapes the question mark, so a route that carries a
+    /// query (`catalog?Category=1`) has to be resolved against the origin instead — otherwise the
+    /// request goes out as `/catalog%3FCategory=1` and the store answers its not-found page.
+    static func url(_ route: String, base: URL) -> URL {
+        guard route.contains("?") else { return base.appendingPathComponent(route) }
+        let origin = base.absoluteString.hasSuffix("/")
+            ? String(base.absoluteString.dropLast())
+            : base.absoluteString
+        return URL(string: origin + "/" + route) ?? base.appendingPathComponent(route)
     }
 }
