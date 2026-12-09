@@ -71,6 +71,13 @@ struct MirrorWebView: UIViewRepresentable {
         // HomeContainer, because /catalog and /users/profile use that same wrapper for their
         // own first row and need it.
         '#container-main>.content:has(#HomeContainer){padding-top:0!important}',
+        // The account page carries the same 24 px from that shared wrapper above its avatar
+        // card, so the Аватар tab opened with a 40 px white band under the bar (24 padding +
+        // the card's own 16 px margin; measured: card top y=88 under a 48 px header). Zeroing
+        // the wrapper padding leaves the card's own 16 px — the gap the app has — and is scoped
+        // to the page that holds `.profile-platform-container`, so the catalog's first row keeps
+        // the padding it needs.
+        '#container-main>.content:has(.profile-platform-container){padding-top:0!important}',
         // The catalog is the web marketplace, not the app's: a 34 px "Marketplace" page title
         // with an in-page "Buy Robux" CTA on the same row (both at y=60, under a 48 px bar).
         // The app has neither — the tab bar names the section and Robux is its own tab — so
