@@ -106,10 +106,10 @@ public enum Parse {
                 let itemRestrictions: [String]?; let creatorHasVerifiedBadge: Bool?; let assetType: Int?
                 let thumb: String?     // the service resolves the art, so a phone needs no second call
             }
-            let data: [I]
+            let data: [Lenient<I>]
         }
         guard let r = try? JSONDecoder().decode(R.self, from: data) else { return [] }
-        return r.data.map { i in
+        return r.data.compactMap(\.value).map { i in
             let collectible = !Set(i.itemRestrictions ?? []).isDisjoint(with: ["Collectible", "Limited", "LimitedUnique"])
             let soldOut = collectible && (i.unitsAvailableForConsumption ?? 0) == 0 && (i.lowestResalePrice ?? 0) > 0
             return Item(id: i.id, bundle: i.itemType == "Bundle", name: i.name, creator: i.creatorName ?? "Roblox",
@@ -202,4 +202,11 @@ public enum Parse {
         let first = (try? JSONDecoder().decode(R.self, from: data))?.data.first
         return first?.thumbnails?.filter { $0.state == "Completed" }.compactMap(\.imageUrl) ?? []
     }
+}
+
+
+/// One bad row must not wipe the whole catalogue page.
+public struct Lenient<T: Decodable>: Decodable {
+    public let value: T?
+    public init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
