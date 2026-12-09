@@ -116,7 +116,7 @@ enum AvatarScene {
         turntable.addChildNode(model)
 
         let scene = SCNScene()
-        scene.background.contents = UIColor.clear
+        scene.background.contents = studioGradient()
         scene.rootNode.addChildNode(turntable)
 
         let height = hi[1] - lo[1], width = max(hi[0] - lo[0], hi[2] - lo[2])
@@ -144,6 +144,10 @@ enum AvatarScene {
         disc.materials = [discMaterial]
         scene.rootNode.addChildNode(base)
 
+        // the room the original stands the character in: white blocks with thin grout lines, a
+        // floor under the podium and a soft gradient above the wall — not a cut-out on the sheet
+        scene.rootNode.addChildNode(studio(height: height, width: width, distance: distance))
+
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
@@ -156,6 +160,75 @@ enum AvatarScene {
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
         return (scene, turntable, eye)
+    }
+
+    // MARK: studio
+
+    /// A white-to-lilac gradient, drawn once and handed to SceneKit as the scene's sky.
+    private static func studioGradient() -> UIImage {
+        let size = CGSize(width: 6, height: 256)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let g = CGGradient(colorsSpace: space, colors: [
+                    UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1).cgColor,
+                    UIColor(red: 0.86, green: 0.88, blue: 0.94, alpha: 1).cgColor
+                  ] as CFArray, locations: [0, 1]) else { return }
+            ctx.cgContext.drawLinearGradient(g, start: .zero,
+                                             end: CGPoint(x: 0, y: size.height), options: [])
+        }
+    }
+
+    /// The room behind the character: a wall of white blocks with hairline joints, five blocks
+    /// high at each corner running toward the camera, and a floor the podium stands on. Each block
+    /// takes one of three whites so the wall has depth instead of reading as one flat sheet.
+    private static func studio(height: Float, width: Float, distance: Float) -> SCNNode {
+        let room = SCNNode()
+        let h = CGFloat(height)
+        let block = h * 0.15, joint = h * 0.013, step = block + joint
+        let wallZ = CGFloat(distance) * 0.60
+        let span = max(CGFloat(width) * 2.6, CGFloat(distance) * 1.55)
+        let cols = max(6, Int((span / step).rounded(.up)))
+        let rows = max(5, Int(((h * 1.45) / step).rounded(.up)))
+        let shades: [CGFloat] = [0.97, 0.93, 0.89]
+        func blockNode(_ shade: CGFloat) -> SCNNode {
+            let m = SCNMaterial()
+            m.lightingModel = .lambert
+            m.diffuse.contents = UIColor(white: shade, alpha: 1)
+            let geo = SCNBox(width: block, height: block, length: block * 0.30, chamferRadius: block * 0.03)
+            geo.materials = [m]
+            return SCNNode(geometry: geo)
+        }
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let n = blockNode(shades[(r * 3 + c * 5) % shades.count])
+                n.position = SCNVector3((CGFloat(c) - (CGFloat(cols) - 1) / 2) * step,
+                                        -h / 2 + block / 2 + CGFloat(r) * step,
+                                        wallZ)
+                room.addChildNode(n)
+            }
+        }
+        for side in [CGFloat(-1), CGFloat(1)] {
+            for d in 0..<3 {
+                for r in 0..<min(rows, 5) {
+                    let n = blockNode(shades[(d + r) % shades.count])
+                    n.position = SCNVector3(side * (span / 2 + block / 2),
+                                            -h / 2 + block / 2 + CGFloat(r) * step,
+                                            wallZ - CGFloat(d) * step)
+                    room.addChildNode(n)
+                }
+            }
+        }
+        let floorH = h * 0.02
+        let floorGeo = SCNBox(width: span + step * 2, height: floorH,
+                              length: CGFloat(distance) * 1.9, chamferRadius: 0)
+        let floorMat = SCNMaterial()
+        floorMat.lightingModel = .lambert
+        floorMat.diffuse.contents = UIColor(white: 0.90, alpha: 1)
+        floorGeo.materials = [floorMat]
+        let floor = SCNNode(geometry: floorGeo)
+        floor.position = SCNVector3(0, -h / 2 - 0.06 - floorH / 2, CGFloat(distance) * 0.28)
+        room.addChildNode(floor)
+        return room
     }
 
     static func snapshot(side: CGFloat = 720) -> UIImage? {
