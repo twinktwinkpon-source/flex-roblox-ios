@@ -71,6 +71,14 @@ struct MirrorWebView: UIViewRepresentable {
         // HomeContainer, because /catalog and /users/profile use that same wrapper for their
         // own first row and need it.
         '#container-main>.content:has(#HomeContainer){padding-top:0!important}',
+        // The catalog is the web marketplace, not the app's: a 34 px "Marketplace" page title
+        // with an in-page "Buy Robux" CTA on the same row (both at y=60, under a 48 px bar).
+        // The app has neither — the tab bar names the section and Robux is its own tab — so
+        // the row goes. Scoped to the catalog page: with it gone the tab opens on the search
+        // field (y=60) and the first card moves from y=350 to y=159, the way the app's
+        // Marketplace starts. The header's own Robux hexagon still routes to the native tab.
+        '#catalog-react-page .heading-container{display:none!important}',
+        '#catalog-react-page .catalog-header a.buy-robux{display:none!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
