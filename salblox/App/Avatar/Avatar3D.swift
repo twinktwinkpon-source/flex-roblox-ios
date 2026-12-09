@@ -1,51 +1,144 @@
 import SwiftUI
 import SalBloxKit
 import SceneKit
+import CryptoKit
 
+/// The avatar model, kept on disk per outfit.
+///
+/// The service draws a model per worn set and names its files after the content, so the app can
+/// keep one folder per outfit and never ask again for a look it already has. "The same outfit" is
+/// the fingerprint below: the sorted asset ids plus the body the person has. Two different looks
+/// that happen to share an item list cannot collide.
 enum ModelFiles {
-    static let dir = Store.dir.appendingPathComponent("model", isDirectory: true)
-    static var obj: URL { dir.appendingPathComponent("a.obj") }
-    static var exists: Bool { FileManager.default.fileExists(atPath: obj.path) }
+    static let root = Store.dir.appendingPathComponent("models", isDirectory: true)
+    private static let keyFile = Store.dir.appendingPathComponent("model.key")
 
-    static func install(_ look: Look) async throws {
-        let files = FileManager.default
-        let fresh = Store.dir.appendingPathComponent("model.new-\(UUID().uuidString)", isDirectory: true)
-        defer { try? files.removeItem(at: fresh) }
-        try files.createDirectory(at: fresh, withIntermediateDirectories: true)
-        // a.obj/a.mtl are the character; a texture that will not come is a flat-colour part, not a
-        // missing avatar — one dead link must never cost the whole screen.
-        for (n, link) in ([look.obj, look.mtl] + look.textures).enumerated() {
-            guard let url = URL(string: link) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
-            do {
-                try await Roblox.fetch(url).write(to: fresh.appendingPathComponent(url.lastPathComponent))
-            } catch {
-                // a missing texture leaves that part flat-coloured; the body still shows
-                if n >= 2 { continue }
-                throw error
-            }
-        }
-        guard let model = await AvatarScene.read(fresh) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
-        let old = Store.dir.appendingPathComponent("model.old", isDirectory: true)
-        try? files.removeItem(at: old)
-        let had = files.fileExists(atPath: dir.path)
-        if had { try files.moveItem(at: dir, to: old) }
-        do {
-            try files.moveItem(at: fresh, to: dir)
-        } catch {
-            if had { try? files.moveItem(at: old, to: dir) }     // put the previous model back
-            throw error
-        }
-        try? files.removeItem(at: old)
-        await AvatarScene.use(model)
+    static var key: String? {
+        guard let text = try? String(contentsOf: keyFile, encoding: .utf8) else { return nil }
+        let k = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return k.isEmpty ? nil : k
     }
 
-    static func wipe() { try? FileManager.default.removeItem(at: dir) }
+    static var dir: URL { root.appendingPathComponent(key ?? "none", isDirectory: true) }
+    static var obj: URL { dir.appendingPathComponent("a.obj") }
+    static var exists: Bool {
+        FileManager.default.fileExists(atPath: obj.path)
+            && FileManager.default.fileExists(atPath: dir.appendingPathComponent("done").path)
+    }
+
+    /// Sorted asset ids + body + the service's own content-addressed URLs.
+    static func fingerprint(_ look: Look) -> String {
+        var parts: [String] = []
+        if let d = (try? JSONSerialization.jsonObject(with: Data(look.definition.utf8))) as? [String: Any] {
+            let ids = (d["assets"] as? [[String: Any]] ?? [])
+                .compactMap { ($0["id"] as? NSNumber)?.int64Value }.sorted()
+            parts.append(ids.map(String.init).joined(separator: ","))
+            for k in ["bodyColors", "scales", "playerAvatarType"] {
+                if let v = d[k], let data = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]) {
+                    parts.append(String(decoding: data, as: UTF8.self))
+                }
+            }
+        }
+        parts.append(look.obj)
+        parts.append(look.mtl)
+        let digest = SHA256.hash(data: Data(parts.joined(separator: "|").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return String(digest.prefix(24))
+    }
+
+    /// Install the model for this look. A look already on disk costs no network at all; a new one is
+    /// downloaded into a `.part` folder and moved into place only when every piece is there.
+    /// Returns true when the model actually changed (an identical outfit re-installed is a no-op).
+    @discardableResult
+    static func install(_ look: Look) async throws -> Bool {
+        let files = FileManager.default
+        let stamp = fingerprint(look)
+        let kept = root.appendingPathComponent(stamp, isDirectory: true)
+        let ready = kept.appendingPathComponent("done")
+        let unchanged = key == stamp && files.fileExists(atPath: ready.path)
+        if !files.fileExists(atPath: ready.path) {
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
+            let fresh = root.appendingPathComponent("\(stamp).part-\(UUID().uuidString)", isDirectory: true)
+            defer { try? files.removeItem(at: fresh) }
+            try files.createDirectory(at: fresh, withIntermediateDirectories: true)
+            // a.obj/a.mtl are the character; a texture that will not come is a flat-colour part, not a
+            // missing avatar — one dead link must never cost the whole screen.
+            for (n, link) in ([look.obj, look.mtl] + look.textures).enumerated() {
+                guard let url = URL(string: link) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
+                do {
+                    try await Roblox.fetch(url).write(to: fresh.appendingPathComponent(url.lastPathComponent))
+                } catch {
+                    if n >= 2 { continue }
+                    throw error
+                }
+            }
+            files.createFile(atPath: fresh.appendingPathComponent("done").path, contents: Data())
+            try? files.removeItem(at: kept)
+            try files.moveItem(at: fresh, to: kept)
+            prune(keeping: stamp)
+        }
+        try? Data(stamp.utf8).write(to: keyFile, options: .atomic)
+        guard let model = await AvatarScene.read(kept) else {
+            throw BloxError.said("The avatar service sent a model the app can't read.")
+        }
+        await AvatarScene.use(model)
+        return !unchanged
+    }
+
+    /// Three outfits is plenty of history on a phone; the service sweeps its own copies after two days.
+    private static func prune(keeping newest: String) {
+        let files = FileManager.default
+        guard let names = try? files.contentsOfDirectory(atPath: root.path) else { return }
+        let folders = names.filter { !$0.contains(".part-") && $0 != newest }
+            .compactMap { name -> (String, Date)? in
+                let path = root.appendingPathComponent(name)
+                guard let when = (try? files.attributesOfItem(atPath: path.path))?[.modificationDate] as? Date else { return nil }
+                return (name, when)
+            }
+            .sorted { $0.1 > $1.1 }
+        for (name, _) in folders.dropFirst(2) {
+            try? files.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
+    static func wipe() {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: keyFile)
+    }
 }
 
 struct AvatarModel: @unchecked Sendable {
     let mesh: Mesh
     let materials: [String: MeshMaterial]
     let pictures: [String: UIImage]
+}
+
+/// The built scene: the turntable (yaw), a sway pivot (the idle) and the model itself, so a new look
+/// can replace the geometry without throwing the camera, floor and idle phase away.
+final class AvatarStage3D {
+    let scene: SCNScene
+    let turntable: SCNNode
+    let sway: SCNNode
+    let model: SCNNode
+    let eye: SCNNode
+    let podium: SCNNode
+    let floor: SCNNode
+    let dark: Bool
+    var height: Float = 1
+    var width: Float = 1
+    var distance: Float = 1
+
+    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode,
+         eye: SCNNode, podium: SCNNode, floor: SCNNode, dark: Bool) {
+        self.scene = scene
+        self.turntable = turntable
+        self.sway = sway
+        self.model = model
+        self.eye = eye
+        self.podium = podium
+        self.floor = floor
+        self.dark = dark
+    }
 }
 
 @MainActor
@@ -109,59 +202,43 @@ enum AvatarScene {
     // chest height looking slightly down — never the old dead-on full-height framing.
     // The app pins `.dark` on the whole tree (SalBloxApp), so the stage defaults to its dark room;
     // the parameter exists so a light stage stays possible instead of being a rewrite.
-    static func make(style: UIUserInterfaceStyle = .dark) -> (scene: SCNScene, turntable: SCNNode, eye: SCNNode)? {
+    //
+    // The backdrop is a theme gradient plus one soft floor plane. Roblox's own web 3D block is drawn
+    // by Babylon with a transparent clear and no environment texture of its own (checked 2026-12-09:
+    // Thumbnails3d.js carries `environmentTexture:null` and the only skybox it knows is the Babylon
+    // playground's; thumbnails.roblox.com/v1/users/avatar-3d wants a login, and guessed rbxcdn
+    // env-map paths answer 403), so a real environment map cannot be shipped — the gradient IS the
+    // authentic backdrop.
+    static func make(style: UIUserInterfaceStyle = .dark) -> AvatarStage3D? {
         guard let built = shared else { return nil }
-        let model = SCNNode(geometry: built.geometry), lo = built.min, hi = built.max
-        guard hi[1] > lo[1] else { return nil }
-        model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
-        let turntable = SCNNode()
-        turntable.addChildNode(model)
         let dark = style == .dark
-
         let scene = SCNScene()
         scene.background.contents = studioGradient(dark: dark)
+
+        let model = SCNNode(geometry: built.geometry)
+        let sway = SCNNode()
+        sway.addChildNode(model)
+        let turntable = SCNNode()
+        turntable.addChildNode(sway)
         scene.rootNode.addChildNode(turntable)
 
-        let height = hi[1] - lo[1], width = max(hi[0] - lo[0], hi[2] - lo[2])
-        // the original's framing, verified on the account's own model: the whole character plus
-        // podium centred with even margins, camera at chest height looking a touch down
-        let fit = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.08
-        let distance = max(fit, width * 2.4) * 1.22
         let camera = SCNCamera()
         camera.fieldOfView = 30
         camera.zNear = 0.1
         camera.zFar = 1000
         let eye = SCNNode()
         eye.camera = camera
-        eye.position = SCNVector3(0, height * 0.10, -distance)      // chest height, 60% up from the feet
-        eye.look(at: SCNVector3(0, height * 0.01, 0))                // just under centre: the podium shows
         scene.rootNode.addChildNode(eye)
 
         // the podium under the feet, like the studio base behind the original's character
-        let disc = SCNCylinder(radius: CGFloat(width * 0.62), height: 0.06)
-        let base = SCNNode(geometry: disc)
-        base.position = SCNVector3(0, -(height / 2) - 0.03, 0)
-        let discMaterial = SCNMaterial()
-        discMaterial.lightingModel = .lambert
-        discMaterial.diffuse.contents = dark ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.82, alpha: 1)
-        disc.materials = [discMaterial]
-        scene.rootNode.addChildNode(base)
+        let podium = SCNNode(geometry: SCNCylinder(radius: 1, height: 0.06))
+        scene.rootNode.addChildNode(podium)
 
-        // Soft studio: the gradient alone (no block wall) plus one wide, gently lit floor plane,
-        // so the character reads against a clean backdrop like the original's avatar page.
-        let floor = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
-        let fm = SCNMaterial()
-        fm.lightingModel = .lambert
-        fm.diffuse.contents = dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.93, alpha: 1)
-        fm.isDoubleSided = true
-        floor.materials = [fm]
-        let floorNode = SCNNode(geometry: floor)
-        floorNode.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-        // At the feet, not at the model's centre: y=0 is waist height once the rig is recentred,
-        // and a floor there cuts the character in half (the podium was buried under it).
-        floorNode.position = SCNVector3(0, -(height / 2) - 0.06, 0)
-        floorNode.renderingOrder = -10
-        scene.rootNode.addChildNode(floorNode)
+        // one wide, gently lit floor plane: the character reads against a clean backdrop
+        let floor = SCNNode(geometry: SCNPlane(width: 1, height: 1))
+        floor.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+        floor.renderingOrder = -10
+        scene.rootNode.addChildNode(floor)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
@@ -174,7 +251,64 @@ enum AvatarScene {
         key.light?.intensity = 500
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
-        return (scene, turntable, eye)
+
+        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model,
+                                  eye: eye, podium: podium, floor: floor, dark: dark)
+        fit(stage, lo: built.min, hi: built.max)
+        return stage
+    }
+
+    /// Replace the character in an existing scene. The camera, the podium, the floor and the idle
+    /// phase all survive, so putting on a hat does not throw the view back to frame zero.
+    static func refresh(into stage: AvatarStage3D) -> Bool {
+        guard let built = shared else { return false }
+        stage.model.geometry = built.geometry
+        fit(stage, lo: built.min, hi: built.max)
+        return true
+    }
+
+    /// Frame whatever mesh is in the scene: centre it, put the camera at chest height and the floor
+    /// under its feet. Re-run on every geometry swap because a hat changes the height.
+    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float]) {
+        guard hi[1] > lo[1] else { return }
+        let height = hi[1] - lo[1]
+        let width = max(hi[0] - lo[0], hi[2] - lo[2])
+        let distance = max(max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.08, width * 2.4) * 1.22
+
+        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
+        stage.eye.position = SCNVector3(0, height * 0.10, -distance)      // chest height, 60% up from the feet
+        stage.eye.look(at: SCNVector3(0, height * 0.01, 0))                // just under centre: the podium shows
+
+        let disc = SCNCylinder(radius: CGFloat(width * 0.62), height: 0.06)
+        let discMaterial = SCNMaterial()
+        discMaterial.lightingModel = .lambert
+        discMaterial.diffuse.contents = stage.dark ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.82, alpha: 1)
+        disc.materials = [discMaterial]
+        stage.podium.geometry = disc
+        stage.podium.position = SCNVector3(0, -(height / 2) - 0.03, 0)
+
+        // At the feet, not at the model's centre: y=0 is waist height once the rig is recentred,
+        // and a floor there cuts the character in half (the podium was buried under it).
+        let plane = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
+        let floorMaterial = SCNMaterial()
+        floorMaterial.lightingModel = .lambert
+        floorMaterial.diffuse.contents = stage.dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.93, alpha: 1)
+        floorMaterial.isDoubleSided = true
+        plane.materials = [floorMaterial]
+        stage.floor.geometry = plane
+        stage.floor.position = SCNVector3(0, -(height / 2) - 0.06, 0)
+
+        stage.height = height
+        stage.width = width
+        stage.distance = distance
+    }
+
+    static func snapshot(side: CGFloat = 720) -> UIImage? {
+        guard let made = make(), let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = made.scene
+        renderer.pointOfView = made.eye
+        return renderer.snapshot(atTime: 0, with: CGSize(width: side, height: side), antialiasingMode: .multisampling4X)
     }
 
     // MARK: studio
@@ -194,77 +328,19 @@ enum AvatarScene {
                                              end: CGPoint(x: 0, y: size.height), options: [])
         }
     }
-
-    /// The room behind the character: a wall of white blocks with hairline joints, five blocks
-    /// high at each corner running toward the camera, and a floor the podium stands on. Each block
-    /// takes one of three whites so the wall has depth instead of reading as one flat sheet.
-    private static func studio(height: Float, width: Float, distance: Float) -> SCNNode {
-        let room = SCNNode()
-        let h = CGFloat(height)
-        let block = h * 0.15, joint = h * 0.013, step = block + joint
-        let wallZ = CGFloat(distance) * 0.60
-        let span = max(CGFloat(width) * 2.6, CGFloat(distance) * 1.55)
-        let cols = max(6, Int((span / step).rounded(.up)))
-        let rows = max(5, Int(((h * 1.45) / step).rounded(.up)))
-        let shades: [CGFloat] = [0.97, 0.93, 0.89]
-        func blockNode(_ shade: CGFloat) -> SCNNode {
-            let m = SCNMaterial()
-            m.lightingModel = .lambert
-            m.diffuse.contents = UIColor(white: shade, alpha: 1)
-            let geo = SCNBox(width: block, height: block, length: block * 0.30, chamferRadius: block * 0.03)
-            geo.materials = [m]
-            return SCNNode(geometry: geo)
-        }
-        for r in 0..<rows {
-            for c in 0..<cols {
-                let n = blockNode(shades[(r * 3 + c * 5) % shades.count])
-                n.position = SCNVector3((CGFloat(c) - (CGFloat(cols) - 1) / 2) * step,
-                                        -h / 2 + block / 2 + CGFloat(r) * step,
-                                        wallZ)
-                room.addChildNode(n)
-            }
-        }
-        for side in [CGFloat(-1), CGFloat(1)] {
-            for d in 0..<3 {
-                for r in 0..<min(rows, 5) {
-                    let n = blockNode(shades[(d + r) % shades.count])
-                    n.position = SCNVector3(side * (span / 2 + block / 2),
-                                            -h / 2 + block / 2 + CGFloat(r) * step,
-                                            wallZ - CGFloat(d) * step)
-                    room.addChildNode(n)
-                }
-            }
-        }
-        let floorH = h * 0.02
-        let floorGeo = SCNBox(width: span + step * 2, height: floorH,
-                              length: CGFloat(distance) * 1.9, chamferRadius: 0)
-        let floorMat = SCNMaterial()
-        floorMat.lightingModel = .lambert
-        floorMat.diffuse.contents = UIColor(white: 0.90, alpha: 1)
-        floorGeo.materials = [floorMat]
-        let floor = SCNNode(geometry: floorGeo)
-        floor.position = SCNVector3(0, -h / 2 - 0.06 - floorH / 2, CGFloat(distance) * 0.28)
-        room.addChildNode(floor)
-        return room
-    }
-
-    static func snapshot(side: CGFloat = 720) -> UIImage? {
-        guard let made = make(), let device = MTLCreateSystemDefaultDevice() else { return nil }
-        let renderer = SCNRenderer(device: device, options: nil)
-        renderer.scene = made.scene
-        renderer.pointOfView = made.eye
-        return renderer.snapshot(atTime: 0, with: CGSize(width: side, height: side), antialiasingMode: .multisampling4X)
-    }
 }
 
-// Breathing and a slow sway, the way the original's idle carries a standing character. SceneKit has
-// no rig here, so the whole model rises a touch and rolls a degree or two — the same trick Apple's
-// own SceneKit samples use when a mesh cannot be skinned.
+/// The idle. The model is a plain OBJ from `avatar-3d` — no skeleton, no skin, no bones in the file
+/// (checked with `grep '^o \\|^g ' a.obj`: groups are meshes, never joints), so a Breather cannot
+/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s), rises and
+/// falls by 0.6% of its own height, and rolls ±0.8°, which is what a standing idle reads as.
+/// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this.
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
-    var turntable: SCNNode?
+    var stage: AvatarStage3D?
     var angle: Float = 0
-    var version = -1
     var touching = false
+    private var last: TimeInterval = 0
+    weak var view: SCNView?
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard let pan = g as? UIPanGestureRecognizer else { return true }
@@ -273,16 +349,15 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
     }
 
     func renderer(_ r: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        guard let node = turntable else { return }
+        guard let stage else { return }
+        let dt = last > 0 ? Float(min(max(time - last, 0), 0.1)) : 0
+        last = time
+        if !touching { angle += dt * 0.0209 }             // 1.2°/s, frame-rate independent
         let t = Float(time)
-        let breath = sin(t * 1.45) * 0.006                     // in scene units: a small rise
-        let sway = sin(t * 0.9) * 0.012                        // radians: a two-degree roll
-        if !touching {
-            angle += 0.00035                                   // the slow turntable drift, ~2°/s
-        }
-        node.eulerAngles.y = angle
-        node.position.y = breath * (node.boundingBox.max.y - node.boundingBox.min.y)
-        node.eulerAngles.z = sway
+        stage.turntable.eulerAngles.y = angle
+        stage.sway.position.y = sin(t * 1.45) * 0.006 * stage.height          // ±0.6% of the height
+        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.014                       // ±0.8°
+        stage.sway.eulerAngles.x = sin(t * 0.62 + 0.8) * 0.005                // a slow lean, so it never reads as a flat spin
     }
 }
 
@@ -295,7 +370,9 @@ struct Avatar3DView: UIViewRepresentable {
         let view = SCNView()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
+        view.isPlaying = true                                  // required: without it the idle delegate never ticks
         view.rendersContinuously = true                        // the idle animation needs every frame
+        view.preferredFramesPerSecond = 60
         view.scene = nil
         view.delegate = context.coordinator                    // the idle tick, frame by frame
         view.isAccessibilityElement = true
@@ -304,16 +381,26 @@ struct Avatar3DView: UIViewRepresentable {
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Breather.pan(_:)))
         pan.delegate = context.coordinator
         view.addGestureRecognizer(pan)
+        // SCNView.delegate is weak: keep the coordinator (and through it the stage) alive for the
+        // whole life of the view, not just for the representable's update call.
+        context.coordinator.view = view
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
         guard context.coordinator.version != version else { return }
         context.coordinator.version = version
+        if let stage = context.coordinator.stage, AvatarScene.refresh(into: stage) {
+            // a new outfit on the SAME scene: only the character changes
+            stage.turntable.eulerAngles.y = context.coordinator.angle
+            view.scene = stage.scene
+            view.pointOfView = stage.eye
+            return
+        }
         let made = AvatarScene.make()
         view.scene = made?.scene
         view.pointOfView = made?.eye
-        context.coordinator.turntable = made?.turntable
+        context.coordinator.stage = made
         made?.turntable.eulerAngles.y = context.coordinator.angle
     }
 }
@@ -324,14 +411,14 @@ extension Breather {
         angle += Float(g.translation(in: g.view).x) * 0.012
         g.setTranslation(.zero, in: g.view)
         touching = g.state != .ended && g.state != .cancelled
-        turntable?.eulerAngles.y = angle
+        stage?.turntable.eulerAngles.y = angle
         if g.state == .ended {
             let spin = Float(g.velocity(in: g.view).x) * 0.012 * 0.25
             angle += spin
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.6
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
-            turntable?.eulerAngles.y = angle
+            stage?.turntable.eulerAngles.y = angle
             SCNTransaction.commit()
         }
     }

@@ -5,7 +5,7 @@ enum MainTab: String, CaseIterable { case home = "Home", moments = "Moments", ch
 
 struct RootView: View {
     @EnvironmentObject var store: Store
-    @State private var tab = MainTab.home
+    @State private var tab = ProcessInfo.processInfo.arguments.contains("-uitest-me") ? MainTab.me : MainTab.home
     @State private var menu = false
     @State private var barHidden = false
     @State private var path: [Page] = []        // pages pushed over the tabs

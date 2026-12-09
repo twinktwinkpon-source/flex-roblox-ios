@@ -41,6 +41,15 @@ final class Store: ObservableObject {
         }
         profile = loaded
         saveProblem = problem
+        #if DEBUG
+        // The shots lane has no fingers: it hands the service's own account name to the app so the
+        // avatar can be photographed without typing on a simulator keyboard.
+        if let seed = Self.seededUser {
+            profile.username = seed
+            if profile.displayName.isEmpty || profile.displayName == "Player1" { profile.displayName = seed }
+            if profile.robux == 0 { profile.robux = 100_000 }
+        }
+        #endif
         avatar = UIImage(contentsOfFile: Self.avatarFile.path)
         if ModelFiles.exists {
             Task {
@@ -49,6 +58,9 @@ final class Store: ObservableObject {
         }
         needsName = stored == nil || profile.username.isEmpty
             || (profile.username == "Player1" && profile.items.isEmpty)
+        #if DEBUG
+        if Self.seededUser != nil { needsName = false }
+        #endif
         if needsName {
             Task { serverName = await Roblox.me()?.name }     // prefilled on the first screen, never applied behind the user's back
         } else if profile.items.isEmpty || profile.username == "Player1" {
@@ -101,6 +113,16 @@ final class Store: ObservableObject {
         try? FileManager.default.removeItem(at: avatarFile)
         ModelFiles.wipe()
     }
+
+    #if DEBUG
+    /// `-uitest-user <name>`: the name the shots lane wants the simulator to start as.
+    private static var seededUser: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-uitest-user"), i + 1 < args.count else { return nil }
+        let name = args[i + 1].trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+    #endif
 
     // MARK: Saving
 

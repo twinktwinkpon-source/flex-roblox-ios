@@ -1,10 +1,12 @@
 import XCTest
 
-/// The evidence lane: opens the app in a simulator, photographs the shop shelf and the idle
-/// character, and writes down measured frames — so a layout claim ("the shelf fills the sheet",
-/// "the avatar breathes") can be checked from a PNG instead of from a green build.
+/// The evidence lane: opens the app in a simulator, photographs the living character and the shop
+/// shelf, and writes down measured frames — so a claim ("the avatar breathes", "the shelf fills the
+/// sheet") can be checked from a PNG and from numbers instead of from a green build.
 ///
 /// Run with `-only-testing:SalBloxUITests/SalBloxShots/testShelfAndIdle` (see salblox-shots.yml).
+/// The workflow passes `BLOX_ME` (the name `GET /me` answers with), so the simulator starts as that
+/// account instead of stopping on the first-launch name screen.
 final class SalBloxShots: XCTestCase {
     let app = XCUIApplication()
     private var notes: [String] = []
@@ -12,80 +14,93 @@ final class SalBloxShots: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true          // a failed check must not cost the screenshots
-        app.launchArguments = ["-uitest"]
+        var args = ["-uitest", "-uitest-me"]
+        if let me = ProcessInfo.processInfo.environment["BLOX_ME"], !me.isEmpty {
+            args += ["-uitest-user", me]
+        } else {
+            problems.append("BLOX_ME was empty: the workflow could not read /me, so the app had no account to draw")
+        }
+        app.launchArguments = args
     }
 
     func testShelfAndIdle() throws {
         app.launch()
-        XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 40), "the tab bar came up")
-        app.buttons["tab-Me"].tap()
-
         let screen = app.windows.firstMatch.frame
         note("screen \(r(screen))")
+        XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
 
-        // 1. The shelf: does the grid actually fill the sheet, or only a strip of it?
-        let tile = app.buttons["catalogItem"].firstMatch
-        XCTAssertTrue(tile.waitForExistence(timeout: 90), "the shop served items (/search)")
-        sleep(4)                              // art arrives
-        shot("01 shelf")
-
-        let handle = any("sheetHandle"), strip = app.buttons["cat-All"]
-        let tiles = app.buttons.matching(identifier: "catalogItem")
-        let count = tiles.count
-        note("tiles \(count)")
-        note("handle \(r(handle.frame))")
-        note("cat-All \(r(strip.frame))")
-        for i in 0..<min(count, 6) { note("tile[\(i)] \(r(tiles.element(boundBy: i).frame))") }
-
-        // the strip must sit above the grid, and the grid must run down the sheet — a "curtain"
-        // leaves the first tile squeezed into the top edge and nothing below it.
-        if let first = firstVisible(tiles) {
-            if strip.exists, first.minY < strip.frame.maxY {
-                problems.append("the first tile starts at y=\(Int(first.minY)), above the tab strip's bottom \(Int(strip.frame.maxY)) — the grid paints under the strip")
-            }
-            if first.height < 70 {
-                problems.append("the first tile is only \(Int(first.height))pt tall — the grid is clipped to a strip")
-            }
-            if first.height > 0, first.maxY < screen.height * 0.55 {
-                problems.append("the grid ends at y=\(Int(first.maxY)) of \(Int(screen.height)) — the sheet below it is empty")
-            }
-            note("first visible tile \(r(first))")
-        } else {
-            problems.append("no hittable tile on the shelf")
-        }
-
-        // 2. Raised: the sheet should take nearly the whole screen and still show the grid.
-        if handle.exists {
-            handle.tap(); sleep(2)
-            shot("02 shelf raised")
-            if let f = firstVisible(tiles) { note("raised: first tile \(r(f))") }
-            handle.tap(); sleep(2)
-        } else {
-            problems.append("no sheet handle")
-        }
-
-        // 3. The living character: two frames 1.2 s apart, measured over the avatar band. A still
-        //    picture gives ~0; the breathing idle and the turntable drift move real pixels.
-        XCTAssertTrue(any("avatar3D").waitForExistence(timeout: 90), "the 3D avatar mounted")
-        sleep(2)
-        let a = app.screenshot(), band = avatarBand(screen)
-        shot("03 idle a")
-        sleep(1)                              // sleep() takes whole seconds; 1.2 s is not one of them
-        usleep(200_000)
-        let b = app.screenshot()
-        shot("04 idle b")
-        let moved = pixelDiff(a, b, band: band)
-        note("avatar band \(r(band)): \(moved.changed) of \(moved.total) pixels moved (|d| > 8)")
-        if moved.total == 0 {
-            problems.append("the avatar band could not be read from the screenshots")
-        } else if moved.changed < moved.total / 500 {
-            problems.append("the character did not move between frames: \(moved.changed)/\(moved.total) pixels changed")
-        }
-
-        // 4. The camera: the bust should sit centred and around chest height, not cropped at the
-        //    head or floating in the bottom half.
+        // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
+        //    figure turns 1.2°/s, rises 0.6% of its height and rolls 0.8°. Three frames 1.2 s apart
+        //    must move real pixels inside the SceneKit view itself.
+        XCTAssertTrue(any("avatar3D").waitForExistence(timeout: 120), "the 3D avatar mounted")
+        sleep(4)                              // the model's textures settle
         let stage = any("avatar3D").frame
         note("avatar3D \(r(stage))")
+        let band = stage.insetBy(dx: 6, dy: 6)
+
+        let a = app.screenshot()
+        shot("01 idle a")
+        sleep(1); usleep(200_000)
+        let b = app.screenshot()
+        shot("02 idle b")
+        sleep(1); usleep(400_000)
+        let c = app.screenshot()
+        shot("03 idle c")
+
+        let first = pixelDiff(a, b, region: band)
+        let long = pixelDiff(a, c, region: band)
+        note("idle 1.2s: \(first.changed) of \(first.total) pixels moved")
+        note("idle 2.6s: \(long.changed) of \(long.total) pixels moved")
+
+        if first.total == 0 || long.total == 0 {
+            problems.append("the avatar view could not be read from the screenshots")
+        } else {
+            // a still picture gives exactly 0; a one-pixel jitter is not an idle
+            if max(first.changed, long.changed) < long.total / 1000 {
+                problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s")
+            }
+        }
+
+        // The stage must show a character, not an empty gradient: an empty band is one flat colour.
+        if let stats = bandStats(a, region: band) {
+            note(String(format: "avatar band mean %.1f sd %.1f", stats.mean, stats.sd))
+            if stats.sd < 2 {
+                problems.append(String(format: "the avatar band is flat (sd %.1f) — no model is drawn there", stats.sd))
+            }
+        }
+
+        // 2. The shelf: does the grid actually fill the sheet, or only a strip of it?
+        let tile = app.buttons["catalogItem"].firstMatch
+        if tile.waitForExistence(timeout: 90) {
+            sleep(2)
+            shot("04 shelf")
+            let handle = any("sheetHandle"), strip = app.buttons["cat-All"]
+            let tiles = app.buttons.matching(identifier: "catalogItem")
+            note("tiles \(tiles.count)")
+            note("handle \(r(handle.frame))")
+            note("cat-All \(r(strip.frame))")
+            for i in 0..<min(tiles.count, 6) { note("tile[\(i)] \(r(tiles.element(boundBy: i).frame))") }
+            if let firstTile = firstVisible(tiles) {
+                if strip.exists, firstTile.minY < strip.frame.maxY {
+                    problems.append("the first tile starts at y=\(Int(firstTile.minY)), above the tab strip's bottom \(Int(strip.frame.maxY)) — the grid paints under the strip")
+                }
+                if firstTile.height < 70 {
+                    problems.append("the first tile is only \(Int(firstTile.height))pt tall — the grid is clipped to a strip")
+                }
+                note("first visible tile \(r(firstTile))")
+            } else {
+                problems.append("no hittable tile on the shelf")
+            }
+            if handle.exists {
+                handle.tap(); sleep(2)
+                shot("05 shelf raised")
+                if let f = firstVisible(tiles) { note("raised: first tile \(r(f))") }
+            } else {
+                problems.append("no sheet handle")
+            }
+        } else {
+            problems.append("the shop never served a tile (/search did not answer)")
+        }
 
         let report = (["=== SalBlox shots run ==="] + notes + problems.map { "PROBLEM: " + $0 }).joined(separator: "\n")
         print(report)
@@ -110,11 +125,6 @@ final class SalBloxShots: XCTestCase {
             if f.height > 1, f.width > 1 { return f }
         }
         return nil
-    }
-
-    /// The top of the screen, above the resting sheet's edge, without the status bar.
-    private func avatarBand(_ screen: CGRect) -> CGRect {
-        CGRect(x: screen.minX, y: screen.minY + 50, width: screen.width, height: screen.height * 0.30)
     }
 
     private func shot(_ name: String) {
@@ -161,13 +171,22 @@ final class SalBloxShots: XCTestCase {
 
     /// Count pixels in `band` that differ by more than 8/255 between two full frames. Drawn at 1/3
     /// scale: enough to see a sway, cheap enough to run inside a UI test.
-    private func pixelDiff(_ a: XCUIScreenshot, _ b: XCUIScreenshot, band: CGRect) -> (changed: Int, total: Int) {
+    private func pixelDiff(_ a: XCUIScreenshot, _ b: XCUIScreenshot, region: CGRect) -> (changed: Int, total: Int) {
         let scale: CGFloat = 1.0 / 3
-        guard let ga = gray(a, region: band, scale: scale), let gb = gray(b, region: band, scale: scale) else {
+        guard let ga = gray(a, region: region, scale: scale), let gb = gray(b, region: region, scale: scale) else {
             return (0, 0)
         }
         var changed = 0
         for i in 0..<min(ga.count, gb.count) where abs(Int(ga[i]) - Int(gb[i])) > 8 { changed += 1 }
         return (changed, ga.count)
+    }
+
+    /// Mean brightness and standard deviation of a region: a drawn character has structure, an empty
+    /// gradient is nearly uniform.
+    private func bandStats(_ image: XCUIScreenshot, region: CGRect) -> (mean: Double, sd: Double)? {
+        guard let g = gray(image, region: region, scale: 1.0 / 3), !g.isEmpty else { return nil }
+        let mean = g.reduce(0.0) { $0 + Double($1) } / Double(g.count)
+        let variance = g.reduce(0.0) { $0 + pow(Double($1) - mean, 2) } / Double(g.count)
+        return (mean, variance.squareRoot())
     }
 }

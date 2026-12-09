@@ -37,9 +37,19 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "simulator $UDID"
 
+      - name: Who the service draws
+        id: who
+        run: |
+          NAME=$(curl -s -m 20 http://94.156.114.31:8099/me \
+            | python3 -c "import json,sys; print(json.load(sys.stdin).get('name',''))" 2>/dev/null || true)
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "service account: '$NAME'"
+
       - name: Shoot
         working-directory: salblox
         continue-on-error: true
+        env:
+          BLOX_ME: ${{ steps.who.outputs.name }}
         run: |
           set -o pipefail
           xcodebuild test -project SalBlox.xcodeproj -scheme SalBlox \
@@ -56,10 +66,12 @@ jobs:
           xcrun xcresulttool export attachments --path shots.xcresult --output-path out > out/export.txt 2>&1 || true
           find "$HOME/Library/Developer/CoreSimulator" -name 'salbloxshot-*' -mmin -40 \
             -exec cp {} out/ \; 2>/dev/null || true
+          python3 tools/shots_manifest.py out || true
           cp salblox/test.log out/ 2>/dev/null || true
           ls -la out
           echo "--- what the test measured ---"
-          grep -E "note:|PROBLEM:|Test Case|error:" salblox/test.log | head -120 || true
+          cat out/salbloxshot-report.txt 2>/dev/null || true
+          grep -E "note: |PROBLEM:|Test Case|error:" salblox/test.log | head -120 || true
           (cd out && zip -qry ../salblox-shots.zip .) || true
 
       - name: Publish shots
