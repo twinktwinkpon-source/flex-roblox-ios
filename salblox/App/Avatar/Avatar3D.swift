@@ -144,9 +144,19 @@ enum AvatarScene {
         disc.materials = [discMaterial]
         scene.rootNode.addChildNode(base)
 
-        // the room the original stands the character in: white blocks with thin grout lines, a
-        // floor under the podium and a soft gradient above the wall — not a cut-out on the sheet
-        scene.rootNode.addChildNode(studio(height: height, width: width, distance: distance))
+        // Soft studio: the gradient alone (no block wall) plus one wide, gently lit floor plane,
+        // so the character reads against a clean backdrop like the original's avatar page.
+        let floor = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
+        let fm = SCNMaterial()
+        fm.lightingModel = .lambert
+        fm.diffuse.contents = UIColor(white: 0.965, alpha: 1)
+        fm.isDoubleSided = true
+        floor.materials = [fm]
+        let floorNode = SCNNode(geometry: floor)
+        floorNode.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+        floorNode.position = SCNVector3(0, 0, 0)
+        floorNode.renderingOrder = -10
+        scene.rootNode.addChildNode(floorNode)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
