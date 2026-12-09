@@ -170,11 +170,17 @@ enum AvatarScene {
 // Breathing and a slow sway, the way the original's idle carries a standing character. SceneKit has
 // no rig here, so the whole model rises a touch and rolls a degree or two — the same trick Apple's
 // own SceneKit samples use when a mesh cannot be skinned.
-final class Breather: NSObject, SCNSceneRendererDelegate {
+final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var turntable: SCNNode?
     var angle: Float = 0
-    var spin: Float = 0
+    var version = -1
     var touching = false
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer else { return true }
+        let v = pan.velocity(in: pan.view)
+        return abs(v.x) > abs(v.y)          // sideways drags turn, vertical ones scroll the sheet
+    }
 
     func renderer(_ r: SCNSceneRenderer, updateAtTime time: TimeInterval) {
         guard let node = turntable else { return }
@@ -182,8 +188,7 @@ final class Breather: NSObject, SCNSceneRendererDelegate {
         let breath = sin(t * 1.45) * 0.006                     // in scene units: a small rise
         let sway = sin(t * 0.9) * 0.012                        // radians: a two-degree roll
         if !touching {
-            spin += 0.00035                                    // the slow turntable drift
-            angle += 0.00035
+            angle += 0.00035                                   // the slow turntable drift, ~2°/s
         }
         node.eulerAngles.y = angle
         node.position.y = breath * (node.boundingBox.max.y - node.boundingBox.min.y)
@@ -201,7 +206,9 @@ struct Avatar3DView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
         view.rendersContinuously = true                        // the idle animation needs every frame
-        view.delegate = context.coordinator
+        view.scene = nil
+        view.delegate = context.coordinator                    // the idle tick, frame by frame
+        view.playing = true
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = "avatar3D"
         view.accessibilityLabel = "Your avatar. Drag to turn it."
@@ -232,7 +239,6 @@ extension Breather {
         if g.state == .ended {
             let spin = Float(g.velocity(in: g.view).x) * 0.012 * 0.25
             angle += spin
-            self.spin = 0
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.6
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
