@@ -1,0 +1,72 @@
+name: SalBlox shots
+
+# The evidence lane, separate from the IPA build on purpose: this job runs one UI test in a
+# simulator, photographs the shop shelf and the idle character, and publishes the PNGs plus the
+# measured frames as a release — so a layout fix can be checked by looking, not by a green build.
+# It never gates salblox.yml.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ salblox ]
+    paths:
+      - 'salblox/UITests/SalBloxShots.swift'
+      - '.github/workflows/salblox-shots.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  shots:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: salblox
+        run: xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          xcrun simctl list devices available | grep -m5 iPhone || true
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for v in d.values() for x in v if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "simulator $UDID"
+
+      - name: Shoot
+        working-directory: salblox
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild test -project SalBlox.xcodeproj -scheme SalBlox \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build -resultBundlePath ../shots.xcresult \
+            -only-testing:SalBloxUITests/SalBloxShots/testShelfAndIdle \
+            -parallel-testing-enabled NO 2>&1 | tee test.log
+
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          echo "no artifact" > out/EMPTY.txt
+          xcrun xcresulttool export attachments --path shots.xcresult --output-path out > out/export.txt 2>&1 || true
+          find "$HOME/Library/Developer/CoreSimulator" -name 'salbloxshot-*' -mmin -40 \
+            -exec cp {} out/ \; 2>/dev/null || true
+          cp salblox/test.log out/ 2>/dev/null || true
+          ls -la out
+          echo "--- what the test measured ---"
+          grep -E "note:|PROBLEM:|Test Case|error:" salblox/test.log | head -120 || true
+          (cd out && zip -qry ../salblox-shots.zip .) || true
+
+      - name: Publish shots
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: salblox-shots-${{ github.run_number }}
+          name: SalBlox shots ${{ github.run_number }}
+          body: "Simulator screenshots and the frames the shelf/idle test measured."
+          files: salblox-shots.zip
