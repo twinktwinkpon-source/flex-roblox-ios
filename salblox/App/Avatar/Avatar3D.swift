@@ -338,6 +338,7 @@ enum AvatarScene {
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
+    var version = -1                 // which store.modelVersion the view already shows
     var touching = false
     private var last: TimeInterval = 0
     weak var view: SCNView?
