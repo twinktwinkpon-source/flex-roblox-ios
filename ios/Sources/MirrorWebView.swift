@@ -172,6 +172,20 @@ struct MirrorWebView: UIViewRepresentable {
       // sentence, so a box is only hidden when it is pinned or short enough to be the sheet.
       function hideCookieBanner() {
         var line = 'we use cookies to personalize';
+        // The consent sentence is also in the page shell's alert slot, and at document end the
+        // app root may not be attached yet — an unbuilt `#wrap` has height 0 and a few hundred
+        // characters of text, so the "tall box is the page" test below did not fire and the whole
+        // document was hidden before the feed painted. That is the intermittent blank Home tab:
+        // measured twice in a row on /home, one load 27653 px and the next 844 px with no text.
+        // Nothing at body level is a candidate until the app root exists; the mutation observer
+        // and the bounded interval run this again once it does.
+        var root = document.getElementById('wrap')
+          || document.getElementById('container-main')
+          || document.getElementById('HomeContainer');
+        // Existing is not enough: the shell attaches #wrap before React mounts, so it is 0 px
+        // tall with no text, and hiding it then leaves the feed rendering into a hidden parent
+        // for good. Only sweep body-level boxes once that root actually occupies the screen.
+        if (!root || root.getBoundingClientRect().height < 300) { return; }
         var shallow = document.querySelectorAll('body > div, body > section, body > aside');
         for (var i = 0; i < shallow.length; i++) {
           var el = shallow[i];
@@ -184,9 +198,14 @@ struct MirrorWebView: UIViewRepresentable {
           // or carrying a paragraph's worth of text, is not the consent sheet.
           var main = document.getElementById('container-main');
           if (main && (el === main || el.contains(main))) { continue; }
+          if (el === root || el.contains(root)) { continue; }
           if (text(el).length > 700) { continue; }
           if (!pinned(el) && el.getBoundingClientRect().height > 500) { continue; }
           hide(el);
+          // Belt on top of the height gate: if hiding it took the page with it, put it back.
+          // The sweep runs again after the next paint, when the same box has real content and
+          // the guards above reject it.
+          if (root.getBoundingClientRect().height < 300) { el.style.removeProperty('display'); }
           return;
         }
         // Fallback for a sheet nested deeper: any pinned box carrying the sentence or the pair

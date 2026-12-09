@@ -162,12 +162,15 @@ struct RootView: View {
                 .tabItem { Label("Marketplace", systemImage: "bag.fill") }
                 .tag(1)
 
-            // The mobile site has no avatar editor: roblox.com answers /my/avatar with "To change
-            // your look you will need to use the Avatar Editor on the App", and the desktop editor
-            // is a fixed two-column layout that is cut in half at phone width. The account's own
-            // avatar page (3D render, Currently Wearing, badges) is the only mobile surface, so the
-            // Аватар tab is that page — the avatar the app is showing, not a repainted imitation.
-            page("users/profile", ua: MirrorWebView.desktopUserAgent)
+            // The account's own avatar page (3D render, Currently Wearing, badges) is the only
+            // mobile avatar surface, so the Аватар tab is that page — the avatar the app is
+            // showing, not a repainted imitation. It used to ask for the desktop profile because
+            // the mobile template mounts from /js/utilities/bundleVerifier.js and the mirror
+            // answered 403 for it; that file answers 200 now and the phone layout fills in —
+            // measured on /users/profile at 390x844 with the mobile UA: 1073 px, "Currently
+            // Wearing", six worn items and the badge strip, so the tab is a phone screen again
+            // instead of a desktop column shrunk into the width.
+            page("users/profile")
                 .tabItem { Label("Avatar", systemImage: "person.fill") }
                 .tag(2)
 
