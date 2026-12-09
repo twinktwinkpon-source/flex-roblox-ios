@@ -42,8 +42,10 @@ final class Store: ObservableObject {
         profile = loaded
         saveProblem = problem
         #if DEBUG
-        // The shots lane has no fingers: it hands the service's own account name to the app so the
-        // avatar can be photographed without typing on a simulator keyboard.
+        // The shots lane has no fingers. `-uitest` means "start from nothing and draw the account
+        // the service holds": the name screen is skipped, firstRun adopt the service's own name and
+        // look. A `-uitest-user <name>` is still honoured as an explicit override.
+        let uitest = ProcessInfo.processInfo.arguments.contains("-uitest")
         if let seed = Self.seededUser {
             profile.username = seed
             if profile.displayName.isEmpty || profile.displayName == "Player1" { profile.displayName = seed }
@@ -59,8 +61,9 @@ final class Store: ObservableObject {
         needsName = stored == nil || profile.username.isEmpty
             || (profile.username == "Player1" && profile.items.isEmpty)
         #if DEBUG
-        if Self.seededUser != nil { needsName = false }
+        if uitest { needsName = false }
         #endif
+        Probe.say("init: user=\(profile.username) items=\(profile.items.count) needsName=\(needsName) model=\(ModelFiles.exists)")
         if needsName {
             Task { serverName = await Roblox.me()?.name }     // prefilled on the first screen, never applied behind the user's back
         } else if profile.items.isEmpty || profile.username == "Player1" {
@@ -84,7 +87,9 @@ final class Store: ObservableObject {
     /// A brand-new install has no name, no Robux and no wardrobe. The avatar service knows whose
     /// cookie it holds, so one call fills all three — Me/Avatar stops being an empty "Player1" screen.
     private func firstRun() async {
-        guard let me = await Roblox.wardrobe() else { return }   // service asleep: ask again next launch
+        Probe.say("firstRun: asking the service for the account")
+        guard let me = await Roblox.wardrobe() else { Probe.say("firstRun: /me/wardrobe gave no answer"); return }   // service asleep: ask again next launch
+        Probe.say("firstRun: name=\(me.name) items=\(me.items.count) look=\(me.look != nil)")
         if profile.username.isEmpty || profile.username == "Player1" {
             profile.username = me.name
             profile.displayName = me.displayName
@@ -101,8 +106,15 @@ final class Store: ObservableObject {
             redone = []
         }
         if let look = me.look {
-            try? await install(look)
+            do {
+                try await install(look)
+                Probe.say("firstRun: model installed")
+            } catch {
+                Probe.say("firstRun: install failed \(error.localizedDescription)")
+            }
             profile.definition = look.definition
+        } else {
+            Probe.say("firstRun: the wardrobe answer carried no look")
         }
         profile.drawn = drawSignature(profile.items, profile.definition)
         saveNow()
@@ -401,6 +413,7 @@ final class Store: ObservableObject {
         // The model comes from our own service, so it is installed first: the character has to appear
         // even when the phone cannot reach Roblox's CDN for the round picture. That CDN fetch used to
         // run first and throw, which left a fresh avatar with no model and a spinner where it should be.
+        Probe.say("install: \(look.obj)")
         try await ModelFiles.install(look)
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,

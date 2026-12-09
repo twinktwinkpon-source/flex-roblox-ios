@@ -56,6 +56,7 @@ enum ModelFiles {
         let kept = root.appendingPathComponent(stamp, isDirectory: true)
         let ready = kept.appendingPathComponent("done")
         let unchanged = key == stamp && files.fileExists(atPath: ready.path)
+        Probe.say("model: \(stamp.prefix(10)) onDevice=\(unchanged)")
         if !files.fileExists(atPath: ready.path) {
             try files.createDirectory(at: root, withIntermediateDirectories: true)
             let fresh = root.appendingPathComponent("\(stamp).part-\(UUID().uuidString)", isDirectory: true)

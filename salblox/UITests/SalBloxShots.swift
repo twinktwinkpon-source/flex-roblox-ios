@@ -32,41 +32,47 @@ final class SalBloxShots: XCTestCase {
         // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
         //    figure turns 1.2°/s, rises 0.6% of its height and rolls 0.8°. Three frames 1.2 s apart
         //    must move real pixels inside the SceneKit view itself.
-        XCTAssertTrue(any("avatar3D").waitForExistence(timeout: 120), "the 3D avatar mounted")
-        sleep(4)                              // the model's textures settle
-        let stage = any("avatar3D").frame
-        note("avatar3D \(r(stage))")
-        let band = stage.insetBy(dx: 6, dy: 6)
+        let mounted = any("avatar3D")
+        if mounted.waitForExistence(timeout: 120) {
+            sleep(4)                              // the model's textures settle
+            let stage = mounted.frame
+            note("avatar3D \(r(stage))")
+            shot("00 avatar mounted")
+            let band = stage.insetBy(dx: 6, dy: 6)
 
-        let a = app.screenshot()
-        shot("01 idle a")
-        sleep(1); usleep(200_000)
-        let b = app.screenshot()
-        shot("02 idle b")
-        sleep(1); usleep(400_000)
-        let c = app.screenshot()
-        shot("03 idle c")
+            let a = app.screenshot()
+            shot("01 idle a")
+            sleep(1); usleep(200_000)
+            let b = app.screenshot()
+            shot("02 idle b")
+            sleep(1); usleep(400_000)
+            let c = app.screenshot()
+            shot("03 idle c")
 
-        let first = pixelDiff(a, b, region: band)
-        let long = pixelDiff(a, c, region: band)
-        note("idle 1.2s: \(first.changed) of \(first.total) pixels moved")
-        note("idle 2.6s: \(long.changed) of \(long.total) pixels moved")
+            let first = pixelDiff(a, b, region: band)
+            let long = pixelDiff(a, c, region: band)
+            note("idle 1.2s: \(first.changed) of \(first.total) pixels moved")
+            note("idle 2.6s: \(long.changed) of \(long.total) pixels moved")
 
-        if first.total == 0 || long.total == 0 {
-            problems.append("the avatar view could not be read from the screenshots")
+            if first.total == 0 || long.total == 0 {
+                problems.append("the avatar view could not be read from the screenshots")
+            } else {
+                // a still picture gives exactly 0; a one-pixel jitter is not an idle
+                if max(first.changed, long.changed) < long.total / 1000 {
+                    problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s")
+                }
+            }
+
+            // The stage must show a character, not an empty gradient: an empty band is one flat colour.
+            if let stats = bandStats(a, region: band) {
+                note(String(format: "avatar band mean %.1f sd %.1f", stats.mean, stats.sd))
+                if stats.sd < 2 {
+                    problems.append(String(format: "the avatar band is flat (sd %.1f) — no model is drawn there", stats.sd))
+                }
+            }
         } else {
-            // a still picture gives exactly 0; a one-pixel jitter is not an idle
-            if max(first.changed, long.changed) < long.total / 1000 {
-                problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s")
-            }
-        }
-
-        // The stage must show a character, not an empty gradient: an empty band is one flat colour.
-        if let stats = bandStats(a, region: band) {
-            note(String(format: "avatar band mean %.1f sd %.1f", stats.mean, stats.sd))
-            if stats.sd < 2 {
-                problems.append(String(format: "the avatar band is flat (sd %.1f) — no model is drawn there", stats.sd))
-            }
+            shot("00 no avatar")
+            problems.append("the 3D avatar never mounted (no avatar3D element) — Documents/probe.log says why")
         }
 
         // 2. The shelf: does the grid actually fill the sheet, or only a strip of it?

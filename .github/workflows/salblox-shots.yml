@@ -49,7 +49,9 @@ jobs:
         working-directory: salblox
         continue-on-error: true
         env:
-          BLOX_ME: ${{ steps.who.outputs.name }}
+          # Xcode strips TEST_RUNNER_ and hands the rest to the test process: a plain variable set
+          # on the step does NOT reach anything running inside the simulator.
+          TEST_RUNNER_BLOX_ME: ${{ steps.who.outputs.name }}
         run: |
           set -o pipefail
           xcodebuild test -project SalBlox.xcodeproj -scheme SalBlox \
@@ -68,9 +70,17 @@ jobs:
             -exec cp {} out/ \; 2>/dev/null || true
           python3 tools/shots_manifest.py out || true
           cp salblox/test.log out/ 2>/dev/null || true
+          UDID="${{ steps.sim.outputs.udid }}"
+          xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
+          APP=$(xcrun simctl get_app_container "$UDID" xyz.justsal.Blox data 2>/dev/null || true)
+          if [ -n "$APP" ]; then cp "$APP/Documents/probe.log" out/probe.log 2>/dev/null || true; fi
+          xcrun simctl spawn "$UDID" log show --last 25m --predicate 'process == "SalBlox"' --style compact \
+            > out/sim.log 2>/dev/null || true
           ls -la out
           echo "--- what the test measured ---"
           cat out/salbloxshot-report.txt 2>/dev/null || true
+          echo "--- what the app did (Documents/probe.log) ---"
+          cat out/probe.log 2>/dev/null || true
           grep -E "note: |PROBLEM:|Test Case|error:" salblox/test.log | head -120 || true
           (cd out && zip -qry ../salblox-shots.zip .) || true
 
