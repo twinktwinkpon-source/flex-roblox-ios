@@ -74,7 +74,17 @@ struct AppearanceView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let top = min(max((raised ? raisedTop : restTop) + pull, raisedTop), restTop)
+            // The resting edge is a share of the container, not a constant. Measured in the
+            // simulator's own AX dump (402x874, keyboard up): the container shrinks to 434 pt,
+            // so a fixed 316 pt top left a 118 pt sheet — handle, tab strip and a 43.7 pt
+            // sliver of grid, which is the "curtain". 0.39 is exactly today's 316 pt on a
+            // 812 pt container, and still hands most of a small screen or a shrunken one to
+            // the shelf; `room` keeps at least 260 pt of sheet whatever happens.
+            let ratio: CGFloat = hunting ? 0.34 : 0.39
+            let room = max(geo.size.height - 260, 120)
+            let rest = max(min(geo.size.height * ratio, min(restTop, room)), 150)
+            let rise = max(min(geo.size.height * 0.06, raisedTop), 24)
+            let top = min(max((raised ? rise : rest) + pull, rise), rest)
             ZStack(alignment: .top) {
                 stage.frame(width: geo.size.width)
                 sheet.frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
@@ -88,6 +98,9 @@ struct AppearanceView: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .clipped()
         }
+        // A keyboard must not eat the shop: without this the safe area shrinks with the keys and
+        // the sheet loses the room its top edge is measured against (the same 43.7 pt strip).
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Color.bg)
         .task(id: active) { if active, results.isEmpty { await load() } }
         .onChange(of: phase) { _, now in
