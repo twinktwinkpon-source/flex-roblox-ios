@@ -225,8 +225,14 @@ enum Roblox {
         if !keyword.isEmpty { q["keyword"] = keyword; q["sortType"] = "1" }
         if let category { q["taxonomy"] = category }
         if let cursor { q["cursor"] = cursor }
-        let data = try await fetch(url("https://catalog.roblox.com/v2/search/items/details", q))
-        return (await withThumbs(Parse.catalog(data)), Parse.catalogCursor(data))
+        // The service asks Roblox with the account's cookie and ships the art with each row.
+        // Asking catalog.roblox.com from a phone is what left the shelf empty: it wants a login
+        // and the phone reaches nothing on that host.
+        let asked = service.isEmpty ? url("https://catalog.roblox.com/v2/search/items/details", q) : url(service + "/search", q)
+        let data = try await fetch(asked)
+        let items = Parse.catalog(data)
+        if service.isEmpty { return (await withThumbs(items), Parse.catalogCursor(data)) }
+        return (items, Parse.catalogCursor(data))
     }
 
     static func withThumbs(_ items: [Item]) async -> [Item] {
