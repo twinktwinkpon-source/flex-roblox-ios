@@ -119,6 +119,15 @@ struct MirrorWebView: UIViewRepresentable {
         // Marketplace starts. The header's own Robux hexagon still routes to the native tab.
         '#catalog-react-page .heading-container{display:none!important}',
         '#catalog-react-page .catalog-header a.buy-robux{display:none!important}',
+        // The catalog's own search row carries a drawer button of its own (`button.mobile-menu-button`,
+        // 34x38 at x=0 next to the field) that opens roblox.com's left nav — Charts / Marketplace /
+        // Create / Robux / settings. It is the same browser menu the shell already removes from the
+        // global header, sitting one row lower, and the app's Marketplace opens on the search field.
+        // With it gone the field takes the width it was leaving for it: measured on /catalog?Category=1
+        // at 390x844, `.form-group` moves 40,68,350x38 → 0,68,390x38, flush under the 48 px bar.
+        '#catalog-react-page .mobile-menu-button{display:none!important}',
+        '#catalog-react-page .mobile-search-container .form-group{width:100%!important;',
+        'margin-left:0!important}',
         '#cookie-banner-wrapper,.cookie-banner-wrapper,.cookie-banner,.cookie-banner-bg,',
         '.alert-cookie-notice,.cookie-btn-float,[class*="cookie-banner"]{display:none!important}',
         'footer#footer-container,footer.container-footer,footer{display:none!important}',
