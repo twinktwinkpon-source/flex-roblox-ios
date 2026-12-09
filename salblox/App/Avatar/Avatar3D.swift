@@ -149,7 +149,7 @@ enum AvatarScene {
         let floor = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
         let fm = SCNMaterial()
         fm.lightingModel = .lambert
-        fm.diffuse.contents = UIColor(white: 0.965, alpha: 1)
+        fm.diffuse.contents = UIColor.systemBackground.resolvedColor(with: UITraitCollection.current)
         fm.isDoubleSided = true
         floor.materials = [fm]
         let floorNode = SCNNode(geometry: floor)
@@ -179,9 +179,13 @@ enum AvatarScene {
         let size = CGSize(width: 6, height: 256)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let g = CGGradient(colorsSpace: space, colors: [
-                    UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1).cgColor,
-                    UIColor(red: 0.86, green: 0.88, blue: 0.94, alpha: 1).cgColor
+                  // Follows the app theme: light in light mode, near-black in dark, exactly like the
+                // original's avatar stage which sits on the page background.
+                let traits = UITraitCollection.current
+                let top = UIColor.secondarySystemBackground.resolvedColor(with: traits)
+                let bottom = UIColor.systemBackground.resolvedColor(with: traits)
+                let g = CGGradient(colorsSpace: space, colors: [
+                    top.cgColor, bottom.cgColor
                   ] as CFArray, locations: [0, 1]) else { return }
             ctx.cgContext.drawLinearGradient(g, start: .zero,
                                              end: CGPoint(x: 0, y: size.height), options: [])
