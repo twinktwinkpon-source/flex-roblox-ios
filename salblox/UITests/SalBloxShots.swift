@@ -103,11 +103,13 @@ final class SalBloxShots: XCTestCase {
                 shot("05 shelf raised")
                 if let f = firstVisible(tiles) { note("raised: first tile \(r(f))") }
                 // 92 % of the screen: the sheet's top edge is the handle's own top, so the share of
-                // the screen below it is the share the owner asked to see filled.
+                // the screen below it is the share the owner asked to see filled. The floor is 90 %
+                // so a device a few points different does not fail on rounding, but 90.2 % — what a
+                // 24 pt edge floor produced — is short and gets flagged.
                 let sheetTop = handle.frame.minY - 8
                 let share = (screen.maxY - sheetTop) / screen.height
                 note(String(format: "raised sheet covers %.1f%% of the screen (top y=%.0f)", Double(share * 100), Double(sheetTop)))
-                if share < 0.88 {
+                if share < 0.90 {
                     problems.append(String(format: "the raised sheet covers only %.0f%% of the screen", Double(share * 100)))
                 }
             } else {

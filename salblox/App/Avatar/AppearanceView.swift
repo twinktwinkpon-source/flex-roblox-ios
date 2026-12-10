@@ -88,7 +88,10 @@ struct AppearanceView: View {
             // area — a 0.08 share of it left the sheet at ~87 % of what he actually sees. The tab bar
             // is hidden while the sheet is up, so the sheet really does run to the bottom edge.
             let screenH = UIScreen.main.bounds.height
-            let rise = max(min(screenH * 0.08 - geo.frame(in: .global).minY, geo.size.height * 0.32), 24)
+            // The floor is 6 pt, not 24: this container starts ~62 pt down the screen (under the
+            // status bar), so `8 % of the screen` lands only ~8 pt below it — a 24 pt floor quietly
+            // capped the sheet at 90.2 % (measured), which is not the number he asked for.
+            let rise = max(min(screenH * 0.08 - geo.frame(in: .global).minY, geo.size.height * 0.32), 6)
             let top = min(max((raised ? rise : rest) + pull, rise), rest)
             // How much of the stage the resting shelf covers. The stage is `restTop + 16` tall and
             // the shelf's edge lands at `rest` in container coordinates, so everything below
