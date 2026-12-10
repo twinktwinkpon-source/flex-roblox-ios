@@ -1,0 +1,55 @@
+newmtl BodySkin
+Ka 0.9922 0.9176 0.5529
+Kd 0.9922 0.9176 0.5529
+Ks 0.0 0.0 0.0
+d 1
+Ns 0
+
+map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+
+newmtl BodyCloth
+Ka 0.4314 0.6000 0.7922
+Kd 0.4314 0.6000 0.7922
+Ks 0.0 0.0 0.0
+d 1
+Ns 0
+
+map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+
+newmtl BodyWhite
+Ka 0.9490 0.9529 0.9529
+Kd 0.9490 0.9529 0.9529
+Ks 0.0 0.0 0.0
+d 1
+Ns 0
+
+map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/body.png
+
+newmtl Dominus
+Ka 1.0000 1.0000 1.0000
+Kd 1.0000 1.0000 1.0000
+Ks 0.0 0.0 0.0
+d 1
+Ns 0
+
+map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
+map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
+map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/dom.png
+
+
+newmtl Gojo
+Ka 1.0000 1.0000 1.0000
+Kd 1.0000 1.0000 1.0000
+Ks 0.0 0.0 0.0
+d 1
+Ns 0
+
+map_Ka https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/gojo.png
+map_Kd https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/gojo.png
+map_d https://raw.githubusercontent.com/twinktwinkpon-source/flex-roblox-ios/assets/av3d/gojo.png
