@@ -411,10 +411,15 @@ struct Avatar3DView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let view = IdleStageView()
         view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        // The simulator renders Metal in software. 60 fps with 4× MSAA eats every core of the
+        // runner and starves the accessibility snapshots the shots lane takes (its first query
+        // aborts with "Timed out while evaluating UI query"). Under `-uitest` the idle still moves
+        // — which is what the pixel diff measures — at a fifth of the cost.
+        let testing = ProcessInfo.processInfo.arguments.contains("-uitest")
+        view.antialiasingMode = testing ? .none : .multisampling4X
         view.isPlaying = true                                  // required: without it the idle delegate never ticks
         view.rendersContinuously = true                        // the idle animation needs every frame
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = testing ? 20 : 60
         view.scene = nil
         view.delegate = context.coordinator                    // the idle tick, frame by frame
         view.isAccessibilityElement = true

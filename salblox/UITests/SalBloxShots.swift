@@ -29,6 +29,11 @@ final class SalBloxShots: XCTestCase {
         note("screen \(r(screen))")
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
 
+        // The runner is a two-core Intel VM drawing Metal in software: the first wear parses a 5 MB
+        // OBJ on top of the shelf's first paint, and a query fired into that storm dies with
+        // "Timed out while evaluating UI query". Let the first scene settle before asking.
+        sleep(8)
+
         // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
         //    figure turns 1.2°/s, rolls ±2° about the chest, scales ±1.5 % and drifts sideways.
         //    Two frames 1.2 s apart must move real pixels inside the SceneKit view itself; 0 means
