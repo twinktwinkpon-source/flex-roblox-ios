@@ -23,24 +23,44 @@ actor Pictures {
     private var failures = 0
     private var told: Set<String> = []
 
+    /// Roblox's image host is not reachable from this phone's network — the same link answers 200
+    /// from the service box — so every rbxcdn/thumbnails link is fetched through our own server
+    /// (`GET /img?u=<link>`). Anything else, our own `/file/…` renders included, is asked for
+    /// exactly as it came; the server rejects hosts that are not Roblox's, so no link is guessed.
+    static func routed(_ link: String) -> String {
+        guard let host = URL(string: link)?.host?.lowercased(),
+              host == "tr.rbxcdn.com" || host.hasSuffix(".rbxcdn.com") || host == "thumbnails.roblox.com",
+              !Roblox.service.isEmpty,
+              var parts = URLComponents(string: Roblox.service + "/img") else { return link }
+        parts.queryItems = [URLQueryItem(name: "u", value: link)]
+        return parts.url?.absoluteString ?? link
+    }
+
     func image(_ link: String) async -> UIImage? {
         if let have = Self.kept.object(forKey: link as NSString) { return have }
         if let running = loading[link] { return (await running.value).image }
+        let via = Self.routed(link)
         let task = Task<(image: UIImage?, why: String), Never> {
-            guard let url = URL(string: link) else { return (nil, "the link is not a URL") }
+            // The proxy first (that is the path that works from a phone that cannot see rbxcdn),
+            // then the link itself — belt and braces if the service is down.
+            var targets = [via]
+            if via != link { targets.append(link) }
             var why = "no attempt answered"
-            for attempt in 0..<2 {
-                if attempt > 0 { try? await Task.sleep(for: .seconds(1.5)) }
-                do {
-                    let (data, reply) = try await URLSession.shared.data(from: url)
-                    let code = (reply as? HTTPURLResponse)?.statusCode ?? -1
-                    if code == 200, let image = UIImage(data: data) { return (image, "") }
-                    why = code == 200 ? "\(data.count) bytes are not an image" : "HTTP \(code)"
-                } catch {
-                    why = error.localizedDescription
+            for target in targets {
+                guard let url = URL(string: target) else { why = "the link is not a URL"; continue }
+                for attempt in 0..<2 {
+                    if attempt > 0 { try? await Task.sleep(for: .seconds(1.5)) }
+                    do {
+                        let (data, reply) = try await URLSession.shared.data(from: url)
+                        let code = (reply as? HTTPURLResponse)?.statusCode ?? -1
+                        if code == 200, let image = UIImage(data: data) { return (image, "") }
+                        why = code == 200 ? "\(data.count) bytes are not an image" : "HTTP \(code)"
+                    } catch {
+                        why = error.localizedDescription
+                    }
                 }
             }
-            return (nil, why)
+            return (nil, via == link ? why : "\(why) via /img")
         }
         loading[link] = task
         let (image, why) = await task.value

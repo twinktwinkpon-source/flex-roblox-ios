@@ -117,15 +117,23 @@ final class SalBloxShots: XCTestCase {
             }
 
             // 3. The art inside the tiles: a loaded product image has structure, an empty tile is a
-            //    flat rectangle. The first tile's picture area is read from the shot itself.
-            if let f = firstVisible(tiles) {
-                let art = CGRect(x: f.minX + 6, y: f.minY + 6, width: f.width - 12, height: f.width - 12)
-                if let stats = bandStats(app.screenshot(), region: art) {
-                    note(String(format: "tile art mean %.1f sd %.1f", stats.mean, stats.sd))
-                    if stats.sd < 2.5 {
-                        problems.append(String(format: "the first tile's art is flat (sd %.1f) — the picture did not load", stats.sd))
-                    }
-                }
+            //    flat rectangle. Every visible tile's picture area is read from the shot itself and
+            //    most of them must have structure — a shelf of placeholders means the picture never
+            //    arrived (the phone cannot reach rbxcdn, so it should come through the service).
+            let measurable = tiles.allElementsBoundByIndex.filter { $0.isHittable }.prefix(6)
+            var sds: [String] = [], drawn = 0
+            for t in measurable {
+                let art = CGRect(x: t.frame.minX + 6, y: t.frame.minY + 6,
+                                 width: t.frame.width - 12, height: t.frame.width - 12)
+                guard let stats = bandStats(app.screenshot(), region: art) else { continue }
+                sds.append(String(format: "%.1f", stats.sd))
+                if stats.sd >= 6 { drawn += 1 }
+            }
+            note("tile art sd [\(sds.joined(separator: ", "))] — \(drawn)/\(sds.count) loaded")
+            if sds.isEmpty {
+                problems.append("no tile picture could be measured")
+            } else if drawn * 2 < sds.count {
+                problems.append("only \(drawn) of \(sds.count) tiles have art — the pictures did not load")
             }
         } else {
             problems.append("the shop never served a tile (/search did not answer)")
