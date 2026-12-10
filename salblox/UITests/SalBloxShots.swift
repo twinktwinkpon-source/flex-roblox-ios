@@ -124,11 +124,17 @@ final class SalBloxShots: XCTestCase {
             //    flat rectangle. Every visible tile's picture area is read from the shot itself and
             //    most of them must have structure — a shelf of placeholders means the picture never
             //    arrived (the phone cannot reach rbxcdn, so it should come through the service).
-            let measurable = tiles.allElementsBoundByIndex.filter { $0.isHittable }.prefix(6)
+            let screenFrame = app.windows.firstMatch.frame
             var sds: [String] = [], drawn = 0
-            for t in measurable {
-                let art = CGRect(x: t.frame.minX + 6, y: t.frame.minY + 6,
-                                 width: t.frame.width - 12, height: t.frame.width - 12)
+            for t in tiles.allElementsBoundByIndex.prefix(6) {
+                let f = t.frame
+                // Only tiles actually on screen: an off-screen frame has no activation point and
+                // asking whether it is hittable raises "Activation point invalid and no suggested
+                // hit points". The grid has rows below the fold.
+                guard f.width > 20, f.height > 20,
+                      f.minY > screenFrame.minY + 40, f.maxY < screenFrame.maxY - 40 else { continue }
+                let art = CGRect(x: f.minX + 6, y: f.minY + 6,
+                                 width: f.width - 12, height: f.width - 12)
                 guard let stats = bandStats(app.screenshot(), region: art) else { continue }
                 sds.append(String(format: "%.1f", stats.sd))
                 if stats.sd >= 6 { drawn += 1 }
