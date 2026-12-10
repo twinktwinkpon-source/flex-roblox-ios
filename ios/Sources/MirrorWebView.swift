@@ -65,11 +65,22 @@ struct MirrorWebView: UIViewRepresentable {
     static let appShellScript = """
     (function () {
       if (window.__flexAppShell) { return; }
-      window.__flexAppShell = true;
 
-      var style = document.createElement('style');
-      style.setAttribute('data-flex-app-shell', '1');
-      style.textContent = [
+      // Everything this shell does to the page's look — the 48 px bar, no footer, no site nav
+      // row, the catalog's full-width search — is one <style> node. The site is a client-rendered
+      // app that rebuilds <head> on route changes, and Next.js hydration drops nodes it did not
+      // render itself: the node disappears while `window.__flexAppShell` is still set, the guard
+      // above turns every later injection into a no-op, and the tab silently reverts to a
+      // website — 74 px header, the "Charts / Marketplace / Create" row, a footer. Measured in
+      // that state: flag true, style node absent, header back at 74 px. So the sheet is
+      // re-asserted by a sweep instead of being appended once and trusted.
+      function ensureStyle() {
+        if (document.querySelector('style[data-flex-app-shell]')) { return true; }
+        var host = document.head || document.documentElement;
+        if (!host) { return false; }
+        var style = document.createElement('style');
+        style.setAttribute('data-flex-app-shell', '1');
+        style.textContent = [
         '*{-webkit-user-select:none!important;-webkit-touch-callout:none!important}',
         'input,textarea,select,[contenteditable="true"]{-webkit-user-select:text!important;',
         '-webkit-touch-callout:default!important}',
@@ -156,7 +167,12 @@ struct MirrorWebView: UIViewRepresentable {
         // control, and VoiceOver reads it out as the first element of every page.
         '.skip-link,[class*="skip-to"],a[href="#main"],a[href="#content"]{display:none!important}'
       ].join('');
-      (document.head || document.documentElement).appendChild(style);
+        host.appendChild(style);
+        return true;
+      }
+
+      if (!ensureStyle()) { return; }
+      window.__flexAppShell = true;
 
       function hide(el) {
         if (el && el.style) { el.style.setProperty('display', 'none', 'important'); }
@@ -259,6 +275,9 @@ struct MirrorWebView: UIViewRepresentable {
       }
 
       function sweep() {
+        // The page can rebuild its <head> between sweeps; the sheet has to be in place before
+        // anything below measures a banner's position.
+        ensureStyle();
         hideUpsell();
         hideCookieBanner();
         hideSkipLink();
