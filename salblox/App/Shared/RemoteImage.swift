@@ -26,7 +26,14 @@ struct RemoteImage: View {
         ZStack {
             if let shown {
                 Image(uiImage: shown).resizable().aspectRatio(contentMode: fill ? .fill : .fit).transition(.opacity)
-            } else if url != nil, !failed {
+            } else if url == nil || failed {
+                // A tile is never an empty hole: the link died (or the item never had one) and this
+                // is what the shelf shows instead — the failure itself is in probe.log.
+                Image(systemName: "photo")
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(Color.faint.opacity(0.4))
+                    .accessibilityHidden(true)
+            } else {
                 Shimmer()
             }
         }

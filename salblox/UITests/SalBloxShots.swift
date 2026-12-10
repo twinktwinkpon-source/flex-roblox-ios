@@ -30,8 +30,9 @@ final class SalBloxShots: XCTestCase {
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
 
         // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
-        //    figure turns 1.2°/s, rises 0.6% of its height and rolls 0.8°. Three frames 1.2 s apart
-        //    must move real pixels inside the SceneKit view itself.
+        //    figure turns 1.2°/s, rolls ±2° about the chest, scales ±1.5 % and drifts sideways.
+        //    Two frames 1.2 s apart must move real pixels inside the SceneKit view itself; 0 means
+        //    the renderer never ticked (probe.log carries the "idle: N ticks in …" line either way).
         let mounted = any("avatar3D")
         if mounted.waitForExistence(timeout: 120) {
             sleep(4)                              // the model's textures settle
@@ -101,8 +102,28 @@ final class SalBloxShots: XCTestCase {
                 handle.tap(); sleep(2)
                 shot("05 shelf raised")
                 if let f = firstVisible(tiles) { note("raised: first tile \(r(f))") }
+                // 92 % of the screen: the sheet's top edge is the handle's own top, so the share of
+                // the screen below it is the share the owner asked to see filled.
+                let sheetTop = handle.frame.minY - 8
+                let share = (screen.maxY - sheetTop) / screen.height
+                note(String(format: "raised sheet covers %.1f%% of the screen (top y=%.0f)", Double(share * 100), Double(sheetTop)))
+                if share < 0.88 {
+                    problems.append(String(format: "the raised sheet covers only %.0f%% of the screen", Double(share * 100)))
+                }
             } else {
                 problems.append("no sheet handle")
+            }
+
+            // 3. The art inside the tiles: a loaded product image has structure, an empty tile is a
+            //    flat rectangle. The first tile's picture area is read from the shot itself.
+            if let f = firstVisible(tiles) {
+                let art = CGRect(x: f.minX + 6, y: f.minY + 6, width: f.width - 12, height: f.width - 12)
+                if let stats = bandStats(app.screenshot(), region: art) {
+                    note(String(format: "tile art mean %.1f sd %.1f", stats.mean, stats.sd))
+                    if stats.sd < 2.5 {
+                        problems.append(String(format: "the first tile's art is flat (sd %.1f) — the picture did not load", stats.sd))
+                    }
+                }
             }
         } else {
             problems.append("the shop never served a tile (/search did not answer)")

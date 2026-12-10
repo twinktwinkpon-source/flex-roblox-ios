@@ -1,6 +1,8 @@
 import SwiftUI
+import Foundation
 import SalBloxKit
 import SceneKit
+import UIKit
 import CryptoKit
 
 /// The avatar model, kept on disk per outfit.
@@ -122,26 +124,56 @@ struct AvatarModel: @unchecked Sendable {
     let pictures: [String: UIImage]
 }
 
-/// The built scene: the turntable (yaw), a sway pivot (the idle) and the model itself, so a new look
-/// can replace the geometry without throwing the camera and idle phase away.
+/// The built scene: the turntable (yaw), a sway pivot (the idle), a soft floor shadow and the model
+/// itself, so a new look can replace the geometry without throwing the camera and idle phase away.
 final class AvatarStage3D {
     let scene: SCNScene
     let turntable: SCNNode
     let sway: SCNNode
     let model: SCNNode
+    let shadow: SCNNode
     let eye: SCNNode
     var height: Float = 1
     var width: Float = 1
     var distance: Float = 1
 
-    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode, eye: SCNNode) {
+    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode, shadow: SCNNode, eye: SCNNode) {
         self.scene = scene
         self.turntable = turntable
         self.sway = sway
         self.model = model
+        self.shadow = shadow
         self.eye = eye
     }
 }
+
+/// The soft pool of shade under the feet. Not a podium: it is a 1×1 plane with a radial fade drawn
+/// into a texture, laid flat a hair above the soles and never writes depth, so the figure stands on
+/// it instead of being cut by it. The gradient is painted once.
+enum AvatarShadow {
+    static let texture: UIImage = {
+        let size = CGSize(width: 256, height: 256)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.addEllipse(in: CGRect(origin: .zero, size: size))
+            cg.clip()
+            let space = CGColorSpaceCreateDeviceRGB()
+            let colours = [UIColor(white: 0, alpha: 0.55).cgColor,
+                           UIColor(white: 0, alpha: 0.30).cgColor,
+                           UIColor(white: 0, alpha: 0.0).cgColor] as CFArray
+            guard let grad = CGGradient(colorsSpace: space, colors: colours, locations: [0, 0.45, 1]) else {
+                cg.restoreGState(); return
+            }
+            let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+            cg.drawRadialGradient(grad, startCenter: centre, startRadius: 0,
+                                  endCenter: centre, endRadius: size.width / 2, options: [])
+            cg.restoreGState()
+        }
+    }()
+}
+
 
 @MainActor
 enum AvatarScene {
@@ -206,8 +238,10 @@ enum AvatarScene {
     //     box the owner saw around the character.
     //   * the bbox CENTRE goes on the origin on all three axes, and the eye sits 3% of the height
     //     above it, looking at that centre, `1.1 ×` the tight fit away, fov 30.
-    //   * no podium, no floor plane: the original has no ground under the feet, so there is nothing
-    //     for the character to hover above — the sole-anchored disc is what read as levitation.
+    //   * no podium: a podium is a lit cylinder with visible edges, which reads as a cube under a
+    //     standing figure. What the original does have is a soft shadow where the soles meet the
+    //     floor, so the figure is not floating — that is `AvatarShadow`, a flat gradient with no
+    //     geometry you can see the edges of.
     static func make() -> AvatarStage3D? {
         guard let built = shared else { return nil }
         let scene = SCNScene()
@@ -219,6 +253,20 @@ enum AvatarScene {
         let turntable = SCNNode()
         turntable.addChildNode(sway)
         scene.rootNode.addChildNode(turntable)
+
+        let plane = SCNPlane(width: 1, height: 1)
+        let shade = SCNMaterial()
+        shade.lightingModel = .constant
+        shade.diffuse.contents = AvatarShadow.texture
+        shade.isDoubleSided = true
+        shade.blendMode = .alpha
+        shade.writesToDepthBuffer = false          // it is a stain on the floor, not an object
+        shade.locksAmbientWithDiffuse = true
+        plane.materials = [shade]
+        let shadow = SCNNode(geometry: plane)
+        shadow.eulerAngles.x = -Float.pi / 2       // flat, facing up
+        shadow.renderingOrder = -10                // under everything the figure draws
+        scene.rootNode.addChildNode(shadow)
 
         let camera = SCNCamera()
         camera.fieldOfView = 30
@@ -240,7 +288,7 @@ enum AvatarScene {
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
 
-        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model, eye: eye)
+        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model, shadow: shadow, eye: eye)
         fit(stage, lo: built.min, hi: built.max)
         return stage
     }
@@ -267,6 +315,12 @@ enum AvatarScene {
         let distance = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.1
 
         stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
+        // The soles sit at -height/2 once the bbox centre owns the origin. The pool of shade is laid
+        // there, 1.35 × the width across and 0.62 of that deep: wide and shallow, the way a soft
+        // light on a floor looks from a camera at chest height. A hair below the soles so it can
+        // never paint over them.
+        stage.shadow.position = SCNVector3(0, -(height / 2) - height * 0.002, 0)
+        stage.shadow.scale = SCNVector3(width * 1.35, width * 0.62, 1)
         stage.eye.position = SCNVector3(0, height * 0.03, -distance)
         stage.eye.look(at: SCNVector3(0, 0, 0))
 
@@ -287,15 +341,22 @@ enum AvatarScene {
 
 /// The idle. The model is a plain OBJ from `avatar-3d` — no skeleton, no skin, no bones in the file
 /// (checked with `grep '^o \|^g ' a.obj`: groups are meshes, never joints), so a Breather cannot
-/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s) and rolls a
-/// fraction of a degree, which is what a standing idle reads as.
-/// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this.
+/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s), rolls about
+/// the chest, breathes by scaling ±1.5 % and drifts sideways a little — the amplitudes are set to
+/// what an eye catches on a 260 pt stage, not to what a physics model would call a breath.
+/// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this, and
+/// the view has to say so itself once it is in a window: `isPlaying` set before a scene exists does
+/// not always survive the assignment, and a stage that draws one frame and freezes is exactly the
+/// "statue" the shots lane photographed (0 of 10660 pixels moved over 2.6 s).
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
     var shownVersion = -1            // which store.modelVersion the view already shows
     var touching = false
     private var last: TimeInterval = 0
+    private var dawn: TimeInterval = 0     // the first tick's time
+    private var frames = 0
+    private var told = false
     weak var view: SCNView?
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
@@ -308,15 +369,37 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         guard let stage else { return }
         let dt = last > 0 ? Float(min(max(time - last, 0), 0.1)) : 0
         last = time
+        if dawn == 0 { dawn = time }
+        frames += 1
+        // One line, once, inside the first two seconds: the only way to tell "the idle is subtle"
+        // from "the renderer never ticked" without a device.
+        let elapsed = time - dawn
+        if !told, elapsed >= 1.2 {
+            told = true
+            Probe.say(String(format: "idle: %d ticks in %.2f s — roll ±2.0°, breath ±1.5%%, drift on", frames, elapsed))
+        }
         if !touching { angle += dt * 0.0209 }             // 1.2°/s, frame-rate independent
         let t = Float(time)
         stage.turntable.eulerAngles.y = angle
-        // No vertical bob and no positional move: the frame the model hangs from has the bbox
-        // centre at the origin (see fit), so a small roll can never lift the figure or slide it off
-        // where the eyes expect it — that was the "levitation".
-        stage.sway.position.y = 0
-        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.008                 // ±0.46° about the chest
-        stage.sway.eulerAngles.x = 0
+        // No vertical bob: the frame the model hangs from has the bbox centre at the origin (see
+        // fit), so a roll can never lift the figure or slide it off where the eyes expect it — that
+        // was the "levitation". Breathing is a scale about that same centre, and the sideways drift
+        // is horizontal only, so neither reads as a hop.
+        stage.sway.position = SCNVector3(sin(t * 0.45) * stage.width * 0.012, 0, 0)
+        stage.sway.eulerAngles = SCNVector3(sin(t * 0.37) * 0.012, 0, sin(t * 0.9) * 0.035)
+        let breath = 1 + sin(t * 1.15) * 0.015            // ±1.5 % of the figure, about its centre
+        stage.sway.scale = SCNVector3(breath, breath, breath)
+    }
+}
+
+/// An `SCNView` that starts its own clock the moment it has a window, and says so in probe.log.
+final class IdleStageView: SCNView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        isPlaying = true
+        rendersContinuously = true
+        Probe.say("idle: stage in window, playing=\(isPlaying) continuous=\(rendersContinuously) fps=\(preferredFramesPerSecond)")
     }
 }
 
@@ -326,7 +409,7 @@ struct Avatar3DView: UIViewRepresentable {
     func makeCoordinator() -> Breather { Breather() }
 
     func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
+        let view = IdleStageView()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
         view.isPlaying = true                                  // required: without it the idle delegate never ticks
@@ -354,13 +437,20 @@ struct Avatar3DView: UIViewRepresentable {
             stage.turntable.eulerAngles.y = context.coordinator.angle
             view.scene = stage.scene
             view.pointOfView = stage.eye
+            // assigning a scene is the one moment the clock can stop on its own; start it again.
+            view.isPlaying = true
+            view.rendersContinuously = true
+            Probe.say("idle: outfit swapped into a live stage (v\(version)), playing=\(view.isPlaying)")
             return
         }
         let made = AvatarScene.make()
         view.scene = made?.scene
         view.pointOfView = made?.eye
+        view.isPlaying = true
+        view.rendersContinuously = true
         context.coordinator.stage = made
         made?.turntable.eulerAngles.y = context.coordinator.angle
+        Probe.say("idle: stage built (v\(version)) scene=\(made != nil) playing=\(view.isPlaying)")
     }
 }
 

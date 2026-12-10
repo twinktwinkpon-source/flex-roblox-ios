@@ -4,6 +4,7 @@ import SalBloxKit
 struct AppearanceView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     var active = true
     var openMenu: () -> Void = {}
     var hideBar: (Bool) -> Void = { _ in }
@@ -82,11 +83,12 @@ struct AppearanceView: View {
             let ratio: CGFloat = hunting ? 0.34 : 0.39
             let room = max(geo.size.height - 260, 120)
             let rest = max(min(geo.size.height * ratio, min(restTop, room)), 150)
-            // The raised edge is 10% of the container, so the shelf covers 90% of the screen — the
-            // owner's own number. It used to be capped at 48 pt (94%), which the drag could only
-            // reach when the finger started on the tab strip; `rise` is now a share of the height,
-            // so the same gesture travels the whole 90% on any screen instead of stopping at half.
-            let rise = max(geo.size.height * 0.10, 44)
+            // The raised edge is measured on the SCREEN, not on the container: the owner's number is
+            // "92 % of the screen", and this container is the screen minus the tab bar and the status
+            // area — a 0.08 share of it left the sheet at ~87 % of what he actually sees. The tab bar
+            // is hidden while the sheet is up, so the sheet really does run to the bottom edge.
+            let screenH = UIScreen.main.bounds.height
+            let rise = max(min(screenH * 0.08 - geo.frame(in: .global).minY, geo.size.height * 0.32), 24)
             let top = min(max((raised ? rise : rest) + pull, rise), rest)
             // How much of the stage the resting shelf covers. The stage is `restTop + 16` tall and
             // the shelf's edge lands at `rest` in container coordinates, so everything below
@@ -127,13 +129,15 @@ struct AppearanceView: View {
         } message: { Text(priceProblem) }
         .buying($buying, open: open) { it in if store.trial?.key == it.key { store.keepTrial() } }
         .onChange(of: active) { _, on in if !on { store.tryOn(nil) } }
-        .onChange(of: hunting) { _, on in hideBar(on) }
+        // The bar steps aside for the raised sheet (a 92 % sheet with a 49 pt bar under it is 87 %),
+        // and comes back the moment the sheet drops or the search page opens.
+        .onChange(of: hunting) { _, _ in hideBar(hunting || raised) }
+        .onChange(of: raised) { _, _ in hideBar(hunting || raised) }
     }
 
     private func stage(covered: CGFloat) -> some View {
         ZStack(alignment: .top) {
-            LinearGradient(colors: [Color(white: 0.2), Color(white: 0.3)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
+            studio.ignoresSafeArea(edges: .top)
             BackdropPicture().ignoresSafeArea(edges: .top)
             // `covered` is the band the resting shelf sits over: the character is framed inside
             // what is actually visible instead of having its feet drawn behind the handle strip.
@@ -156,6 +160,24 @@ struct AppearanceView: View {
         .frame(maxWidth: .infinity)
         .frame(height: restTop + 16)
         .clipped()
+    }
+
+    /// The soft studio the original paints behind the character: one flat wash with a single broad
+    /// light in it, and nothing else — no cube, no podium, no black sheet of glass. Dark theme is a
+    /// dark grey (#3E4045 → #232428), never black: a black field around a standing figure reads as
+    /// a hole punched in the page, which is what the owner called "чёрный план". The light branch is
+    /// written out too, so the stage follows the scheme if it is ever switched. A worn backdrop still
+    /// covers all of it (`BackdropPicture` sits on top).
+    private var studio: some View {
+        let dark = scheme != .light
+        let top: Color = dark ? Color(red: 0.243, green: 0.251, blue: 0.271) : Color(red: 0.976, green: 0.973, blue: 0.961)
+        let bottom: Color = dark ? Color(red: 0.137, green: 0.141, blue: 0.153) : Color(red: 0.898, green: 0.890, blue: 0.871)
+        let glow: Color = dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05)
+        return ZStack {
+            LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [glow, Color.clear], center: UnitPoint(x: 0.5, y: 0.44),
+                           startRadius: 12, endRadius: 300)
+        }
     }
 
     private var drawingStatus: some View {
@@ -361,12 +383,26 @@ struct AppearanceView: View {
     private var sheet: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                Capsule().fill(Color(red: 0.19, green: 0.19, blue: 0.22)).frame(width: 36, height: 4)
-                    .padding(.top, 10).padding(.bottom, customize ? 12 : 20)
-                    .frame(maxWidth: .infinity).contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { raised.toggle() } }
-                    .accessibilityIdentifier("sheetHandle").accessibilityLabel(raised ? "Lower the list" : "Raise the list")
-                    .accessibilityAddTraits(.isButton)
+                // The grab handle and the raise/lower control are the same tap target, but it is a
+                // Button now and it says which way it goes: the owner asked for a button, and a
+                // bare 4 pt capsule is not one — nothing on it says it can be pressed.
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { raised.toggle() }
+                } label: {
+                    HStack(spacing: 7) {
+                        Capsule().fill(Color(red: 0.28, green: 0.29, blue: 0.33)).frame(width: 40, height: 4)
+                        Image(systemName: raised ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.faint.opacity(0.9))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 22)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sheetHandle")
+                .accessibilityLabel(raised ? "Lower the list" : "Raise the list")
+                .padding(.top, 8).padding(.bottom, customize ? 8 : 16)
                 if customize { shelfTabs } else { categoryTabs; subTabs }
                 if hunting && !query.isEmpty && !topics.isEmpty { refineChips }
             }
