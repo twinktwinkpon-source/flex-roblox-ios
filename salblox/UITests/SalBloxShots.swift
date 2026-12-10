@@ -77,8 +77,12 @@ final class SalBloxShots: XCTestCase {
         }
 
         // 2. The shelf: does the grid actually fill the sheet, or only a strip of it?
+        //    The simulator draws in software and answers an accessibility snapshot slowly while ~40
+        //    tiles are still pulling their art through the service, so this waits generously: a
+        //    query that runs out of time is a slow renderer, not a broken shelf.
+        sleep(3)
         let tile = app.buttons["catalogItem"].firstMatch
-        if tile.waitForExistence(timeout: 90) {
+        if tile.waitForExistence(timeout: 180) {
             sleep(2)
             shot("04 shelf")
             let handle = any("sheetHandle"), strip = app.buttons["cat-All"]

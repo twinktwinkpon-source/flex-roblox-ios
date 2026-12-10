@@ -23,6 +23,24 @@ actor Pictures {
     private var failures = 0
     private var told: Set<String> = []
 
+    /// The shelf asks for ~40 links at once. Firing 40 downloads and 40 texture uploads in the same
+    /// instant stalls the main thread long enough that even the UI-test snapshot times out, and it
+    /// is what gets an old phone (or rbxcdn) to answer 429 — six at a time paints the same shelf.
+    private static let laneCount = 6
+    private var lanes = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    private func takeLane() async {
+        if lanes < Self.laneCount { lanes += 1; return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in waiting.append(c) }
+        lanes += 1
+    }
+
+    private func freeLane() {
+        lanes -= 1
+        if lanes < Self.laneCount, !waiting.isEmpty { waiting.removeFirst().resume() }
+    }
+
     /// Roblox's image host is not reachable from this phone's network — the same link answers 200
     /// from the service box — so every rbxcdn/thumbnails link is fetched through our own server
     /// (`GET /img?u=<link>`). Anything else, our own `/file/…` renders included, is asked for
@@ -40,6 +58,7 @@ actor Pictures {
         if let have = Self.kept.object(forKey: link as NSString) { return have }
         if let running = loading[link] { return (await running.value).image }
         let via = Self.routed(link)
+        await takeLane()
         let task = Task<(image: UIImage?, why: String), Never> {
             // The proxy first (that is the path that works from a phone that cannot see rbxcdn),
             // then the link itself — belt and braces if the service is down.
@@ -65,6 +84,7 @@ actor Pictures {
         loading[link] = task
         let (image, why) = await task.value
         loading[link] = nil
+        freeLane()
         if let image { Self.kept.setObject(image, forKey: link as NSString) } else { note(link, why) }
         return image
     }
