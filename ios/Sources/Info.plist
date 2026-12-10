@@ -20,6 +20,11 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <!-- Keep the pre-iOS 26 chrome when the project is built without XcodeGen regenerating this
+         plist: on iOS 26 SwiftUI's TabView otherwise draws the Liquid Glass bar, which
+         contradicts the opaque bar the design calls for. Mirrors ios/project.yml. -->
+    <key>UIDesignRequiresCompatibility</key>
+    <true/>
     <key>UILaunchScreen</key>
     <dict>
         <key>UIColorName</key>
