@@ -49,8 +49,11 @@ enum ModelFiles {
     /// Install the model for this look. A look already on disk costs no network at all; a new one is
     /// downloaded into a `.part` folder and moved into place only when every piece is there.
     /// Returns true when the model actually changed (an identical outfit re-installed is a no-op).
+    /// `t0` is when the wear was asked for, so the three lines this writes name the slow stage:
+    /// `t1 files` = the OBJ is on disk (a hit costs ~0 ms), `t2 scene` = the mesh is parsed and the
+    /// geometry built — everything between t2 and the store's `t3` is out of our hands.
     @discardableResult
-    static func install(_ look: Look) async throws -> Bool {
+    static func install(_ look: Look, since t0: Date) async throws -> Bool {
         let files = FileManager.default
         let started = Date()
         let stamp = fingerprint(look)
@@ -81,12 +84,13 @@ enum ModelFiles {
             Probe.say("model: \(stamp.prefix(10)) fetched in \(Probe.ms(started))")
         }
         try? Data(stamp.utf8).write(to: keyFile, options: .atomic)
+        Probe.say("wear t1 files \(Probe.ms(t0)) key=\(stamp.prefix(10)) cache=\(unchanged)")
         let parse = Date()
         guard let model = await AvatarScene.read(kept) else {
             throw BloxError.said("The avatar service sent a model the app can't read.")
         }
         await AvatarScene.use(model)
-        Probe.say("model: \(stamp.prefix(10)) onDevice=\(unchanged) total=\(Probe.ms(started)) parse=\(Probe.ms(parse))")
+        Probe.say("wear t2 scene \(Probe.ms(t0)) parse=\(Probe.ms(parse))")
         return !unchanged
     }
 
@@ -119,36 +123,29 @@ struct AvatarModel: @unchecked Sendable {
 }
 
 /// The built scene: the turntable (yaw), a sway pivot (the idle) and the model itself, so a new look
-/// can replace the geometry without throwing the camera, floor and idle phase away.
+/// can replace the geometry without throwing the camera and idle phase away.
 final class AvatarStage3D {
     let scene: SCNScene
     let turntable: SCNNode
     let sway: SCNNode
     let model: SCNNode
     let eye: SCNNode
-    let podium: SCNNode
-    let floor: SCNNode
-    let dark: Bool
     var height: Float = 1
     var width: Float = 1
     var distance: Float = 1
 
-    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode,
-         eye: SCNNode, podium: SCNNode, floor: SCNNode, dark: Bool) {
+    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode, eye: SCNNode) {
         self.scene = scene
         self.turntable = turntable
         self.sway = sway
         self.model = model
         self.eye = eye
-        self.podium = podium
-        self.floor = floor
-        self.dark = dark
     }
 }
 
 @MainActor
 enum AvatarScene {
-    private static var shared: (geometry: SCNGeometry, min: [Float], max: [Float], stance: Float)?
+    private static var shared: (geometry: SCNGeometry, min: [Float], max: [Float])?
 
     nonisolated static func read(_ folder: URL) async -> AvatarModel? {
         await Task.detached(priority: .userInitiated) { () -> AvatarModel? in
@@ -200,42 +197,21 @@ enum AvatarScene {
             return m
         }
         let b = mesh.bounds
-        // How wide the shoes are. The whole mesh's x/z extent is the arms, and a disc cut to that
-        // is wider than the character and reads as a stage; the bottom 6% of the height is feet.
-        let foot = b.min[1] + (b.max[1] - b.min[1]) * 0.06
-        var low = (x: Float.infinity, z: Float.infinity)
-        var high = (x: -Float.infinity, z: -Float.infinity)
-        var i = 0
-        while i + 2 < mesh.positions.count {
-            if mesh.positions[i + 1] <= foot {
-                let x = mesh.positions[i], z = mesh.positions[i + 2]
-                low.x = min(low.x, x)
-                low.z = min(low.z, z)
-                high.x = max(high.x, x)
-                high.z = max(high.z, z)
-            }
-            i += 3
-        }
-        let stance = low.x.isFinite && high.x.isFinite ? max(high.x - low.x, high.z - low.z) : 0
-        shared = (geometry, b.min, b.max, stance)
+        shared = (geometry, b.min, b.max)
     }
 
-    // The original's Avatar page: the character stands centred on a round podium, the camera at
-    // chest height looking slightly down — never the old dead-on full-height framing.
-    // The app pins `.dark` on the whole tree (SalBloxApp), so the stage defaults to its dark room;
-    // the parameter exists so a light stage stays possible instead of being a rewrite.
-    //
-    // The backdrop is a theme gradient plus one soft floor plane. Roblox's own web 3D block is drawn
-    // by Babylon with a transparent clear and no environment texture of its own (checked 2026-12-09:
-    // Thumbnails3d.js carries `environmentTexture:null` and the only skybox it knows is the Babylon
-    // playground's; thumbnails.roblox.com/v1/users/avatar-3d wants a login, and guessed rbxcdn
-    // env-map paths answer 403), so a real environment map cannot be shipped — the gradient IS the
-    // authentic backdrop.
-    static func make(style: UIUserInterfaceStyle = .dark) -> AvatarStage3D? {
+    // The original's Avatar page, copied rather than re-invented (roblox-larp-src, Avatar3D.make):
+    //   * `scene.background.contents = UIColor.clear` — the 3D block is transparent and the page's
+    //     own backdrop shows through. The hand-drawn gradient that used to live here was the black
+    //     box the owner saw around the character.
+    //   * the bbox CENTRE goes on the origin on all three axes, and the eye sits 3% of the height
+    //     above it, looking at that centre, `1.1 ×` the tight fit away, fov 30.
+    //   * no podium, no floor plane: the original has no ground under the feet, so there is nothing
+    //     for the character to hover above — the sole-anchored disc is what read as levitation.
+    static func make() -> AvatarStage3D? {
         guard let built = shared else { return nil }
-        let dark = style == .dark
         let scene = SCNScene()
-        scene.background.contents = studioGradient(dark: dark)
+        scene.background.contents = UIColor.clear
 
         let model = SCNNode(geometry: built.geometry)
         let sway = SCNNode()
@@ -252,82 +228,52 @@ enum AvatarScene {
         eye.camera = camera
         scene.rootNode.addChildNode(eye)
 
-        // the podium under the feet, like the studio base behind the original's character
-        let podium = SCNNode(geometry: SCNCylinder(radius: 1, height: 0.06))
-        scene.rootNode.addChildNode(podium)
-
-        // one wide, gently lit floor plane: the character reads against a clean backdrop
-        let floor = SCNNode(geometry: SCNPlane(width: 1, height: 1))
-        floor.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-        floor.renderingOrder = -10
-        scene.rootNode.addChildNode(floor)
-
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 900
+        ambient.light?.intensity = 700
         scene.rootNode.addChildNode(ambient)
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 500
+        key.light?.intensity = 350
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
 
-        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model,
-                                  eye: eye, podium: podium, floor: floor, dark: dark)
-        fit(stage, lo: built.min, hi: built.max, stance: built.stance)
+        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model, eye: eye)
+        fit(stage, lo: built.min, hi: built.max)
         return stage
     }
 
-    /// Replace the character in an existing scene. The camera, the podium, the floor and the idle
-    /// phase all survive, so putting on a hat does not throw the view back to frame zero.
+    /// Replace the character in an existing scene. The camera and the idle phase survive, so
+    /// putting on a hat does not throw the view back to frame zero.
     static func refresh(into stage: AvatarStage3D) -> Bool {
         guard let built = shared else { return false }
         stage.model.geometry = built.geometry
-        fit(stage, lo: built.min, hi: built.max, stance: built.stance)
+        fit(stage, lo: built.min, hi: built.max)
         return true
     }
 
-    /// Frame whatever mesh is in the scene: the shoes on the disc, the eye where the owner's own
-    /// source puts it (Avatar3D.make: a tenth of the height farther back than a tight fit, the eye
-    /// 3% of the height above the middle, looking at the middle), the floor under the feet.
-    /// Re-run on every geometry swap because a hat changes the height.
-    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float], stance: Float) {
+    /// Frame whatever mesh is in the scene, exactly as the original does it: the model is moved so
+    /// its bounding-box centre is the origin, the eye stands `0.03 × height` above that centre at
+    /// `1.1 ×` the tight fit and looks straight at it. `lo`/`hi` are the OBJ's own world numbers
+    /// (y≈100 on this rig), so the position is a translation of real coordinates — the same array
+    /// the geometry was built from, no scale is applied anywhere. Re-run on every geometry swap
+    /// because a hat changes the height.
+    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float]) {
         guard hi[1] > lo[1] else { return }
         let height = hi[1] - lo[1]
         let width = max(hi[0] - lo[0], hi[2] - lo[2])
-        let distance = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.12
+        let distance = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.1
 
-        // y = 0 is the ground, and the feet are exactly on it. Centring the mesh on its own middle
-        // is what made a breathing bob read as levitation and a roll swing the shoes off the disc:
-        // the pivot was the belly, so every idle frame moved the feet and the character hung.
-        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2)
-        stage.eye.position = SCNVector3(0, height * 0.53, -distance)   // 3% of the height above the middle
-        stage.eye.look(at: SCNVector3(0, height * 0.50, 0))
-
-        let disc = SCNCylinder(radius: CGFloat(max(stance, width * 0.12) * 0.85), height: 0.06)
-        let discMaterial = SCNMaterial()
-        discMaterial.lightingModel = .lambert
-        discMaterial.diffuse.contents = stage.dark ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.82, alpha: 1)
-        disc.materials = [discMaterial]
-        stage.podium.geometry = disc
-        stage.podium.position = SCNVector3(0, -0.03, 0)                 // its top is the soles' plane
-
-        // The floor is the disc's own bottom, one hair lower: the soles (y=0) sit on the disc, the
-        // disc on the floor, and nothing is drawn through the character's shins.
-        let plane = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
-        let floorMaterial = SCNMaterial()
-        floorMaterial.lightingModel = .lambert
-        floorMaterial.diffuse.contents = stage.dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.93, alpha: 1)
-        floorMaterial.isDoubleSided = true
-        plane.materials = [floorMaterial]
-        stage.floor.geometry = plane
-        stage.floor.position = SCNVector3(0, -0.065, 0)
+        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
+        stage.eye.position = SCNVector3(0, height * 0.03, -distance)
+        stage.eye.look(at: SCNVector3(0, 0, 0))
 
         stage.height = height
         stage.width = width
         stage.distance = distance
+        Probe.say("scene: lo=\(lo[0]),\(lo[1]),\(lo[2]) hi=\(hi[0]),\(hi[1]),\(hi[2]) h=\(height) w=\(width) eye=\(height * 0.03) dist=\(distance)")
     }
 
     static func snapshot(side: CGFloat = 720) -> UIImage? {
@@ -337,30 +283,12 @@ enum AvatarScene {
         renderer.pointOfView = made.eye
         return renderer.snapshot(atTime: 0, with: CGSize(width: side, height: side), antialiasingMode: .multisampling4X)
     }
-
-    // MARK: studio
-
-    /// A flat two-stop backdrop, drawn once and handed to SceneKit as the scene's sky. It follows
-    /// the app theme: near-white in light mode, near-black in dark — the original's avatar stage
-    /// sits on the page background, so a fixed white room in dark mode reads as a broken screen.
-    private static func studioGradient(dark: Bool) -> UIImage {
-        let size = CGSize(width: 6, height: 256)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            let top = dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.97, alpha: 1)
-            let bottom = dark ? UIColor(white: 0.05, alpha: 1) : UIColor(white: 1, alpha: 1)
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let g = CGGradient(colorsSpace: space, colors: [top.cgColor, bottom.cgColor] as CFArray,
-                                     locations: [0, 1]) else { return }
-            ctx.cgContext.drawLinearGradient(g, start: .zero,
-                                             end: CGPoint(x: 0, y: size.height), options: [])
-        }
-    }
 }
 
 /// The idle. The model is a plain OBJ from `avatar-3d` — no skeleton, no skin, no bones in the file
-/// (checked with `grep '^o \\|^g ' a.obj`: groups are meshes, never joints), so a Breather cannot
-/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s), rises and
-/// falls by 0.6% of its own height, and rolls ±0.8°, which is what a standing idle reads as.
+/// (checked with `grep '^o \|^g ' a.obj`: groups are meshes, never joints), so a Breather cannot
+/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s) and rolls a
+/// fraction of a degree, which is what a standing idle reads as.
 /// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this.
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
@@ -383,10 +311,11 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         if !touching { angle += dt * 0.0209 }             // 1.2°/s, frame-rate independent
         let t = Float(time)
         stage.turntable.eulerAngles.y = angle
-        // A standing idle may never lift the shoes. The pivot is the soles now, so a small roll
-        // swings the body over the feet; there is no vertical bob — that was the levitation.
+        // No vertical bob and no positional move: the frame the model hangs from has the bbox
+        // centre at the origin (see fit), so a small roll can never lift the figure or slide it off
+        // where the eyes expect it — that was the "levitation".
         stage.sway.position.y = 0
-        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.008                 // ±0.46° over the feet
+        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.008                 // ±0.46° about the chest
         stage.sway.eulerAngles.x = 0
     }
 }

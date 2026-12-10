@@ -42,7 +42,6 @@ struct AppearanceView: View {
     @State private var renaming: Outfit?
     @GestureState private var pull: CGFloat = 0
     @FocusState private var typing: Bool
-    private var raisedTop: CGFloat { hunting ? 40 : 48 }
     private var hunting: Bool { searching && !customize }
     private var restTop: CGFloat { hunting ? 278 : 316 }
 
@@ -83,10 +82,21 @@ struct AppearanceView: View {
             let ratio: CGFloat = hunting ? 0.34 : 0.39
             let room = max(geo.size.height - 260, 120)
             let rest = max(min(geo.size.height * ratio, min(restTop, room)), 150)
-            let rise = max(min(geo.size.height * 0.06, raisedTop), 24)
+            // The raised edge is 10% of the container, so the shelf covers 90% of the screen — the
+            // owner's own number. It used to be capped at 48 pt (94%), which the drag could only
+            // reach when the finger started on the tab strip; `rise` is now a share of the height,
+            // so the same gesture travels the whole 90% on any screen instead of stopping at half.
+            let rise = max(geo.size.height * 0.10, 44)
             let top = min(max((raised ? rise : rest) + pull, rise), rest)
+            // How much of the stage the resting shelf covers. The stage is `restTop + 16` tall and
+            // the shelf's edge lands at `rest` in container coordinates, so everything below
+            // `restTop + 16 - rest` is behind sheet: the 3D view used to run under it and the
+            // character's shoes were drawn behind the handle strip, which reads as "floating".
+            // Reserve it (capped so the view never shrinks below 150 pt) and the whole body stays
+            // in the open, the way the original's does.
+            let covered = min(max(restTop + 16 - rest, 0), 110)
             ZStack(alignment: .top) {
-                stage.frame(width: geo.size.width)
+                stage(covered: covered).frame(width: geo.size.width)
                 sheet.frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
                 if hunting && composing { searchPage.frame(width: geo.size.width).zIndex(5) }
             }
@@ -120,12 +130,14 @@ struct AppearanceView: View {
         .onChange(of: hunting) { _, on in hideBar(on) }
     }
 
-    private var stage: some View {
+    private func stage(covered: CGFloat) -> some View {
         ZStack(alignment: .top) {
             LinearGradient(colors: [Color(white: 0.2), Color(white: 0.3)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea(edges: .top)
             BackdropPicture().ignoresSafeArea(edges: .top)
-            AvatarStage().padding(.top, 50).padding(.bottom, 22)
+            // `covered` is the band the resting shelf sits over: the character is framed inside
+            // what is actually visible instead of having its feet drawn behind the handle strip.
+            AvatarStage().padding(.top, 50).padding(.bottom, 22 + covered)
             topControls
             if store.drawing || !store.drawNote.isEmpty { drawingStatus }
             HStack(spacing: 22) {
@@ -138,7 +150,7 @@ struct AppearanceView: View {
             }
             .padding(.horizontal, 12).frame(height: 44).background(Color.pill, in: Capsule())
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            .padding(.leading, 20).padding(.bottom, 33)
+            .padding(.leading, 20).padding(.bottom, 33 + covered)
         }
         .foregroundStyle(Color.ink)
         .frame(maxWidth: .infinity)

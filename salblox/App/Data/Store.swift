@@ -87,6 +87,7 @@ final class Store: ObservableObject {
     /// A brand-new install has no name, no Robux and no wardrobe. The avatar service knows whose
     /// cookie it holds, so one call fills all three — Me/Avatar stops being an empty "Player1" screen.
     private func firstRun() async {
+        let t0 = Date()
         Probe.say("firstRun: asking the service for the account")
         guard let me = await Roblox.wardrobe() else { Probe.say("firstRun: /me/wardrobe gave no answer"); return }   // service asleep: ask again next launch
         Probe.say("firstRun: name=\(me.name) items=\(me.items.count) look=\(me.look != nil)")
@@ -107,7 +108,7 @@ final class Store: ObservableObject {
         }
         if let look = me.look {
             do {
-                try await install(look)
+                try await install(look, since: t0)
                 Probe.say("firstRun: model installed")
             } catch {
                 Probe.say("firstRun: install failed \(error.localizedDescription)")
@@ -347,8 +348,9 @@ final class Store: ObservableObject {
         // host is having a bad day — so it runs beside the render but is never waited for: the character
         // has to be on screen the moment the look lands, or the whole screen looks stuck.
         let wardrobe = Task<[Item], Never> { (try? await Roblox.wearing(user.id)) ?? [] }
+        let t0 = Date()
         func adopt(_ look: Look) async throws {
-            try await install(look)
+            try await install(look, since: t0)
             profile.definition = look.definition
             profile.drawn = drawSignature(profile.items, profile.definition)
             undone = []
@@ -388,9 +390,10 @@ final class Store: ObservableObject {
         defer { drawing = false }
         let now = shown         // with anything being tried on
         let wear = now.wearing, body = now.definition, asked = drawSignature(now.items, now.definition)
+        let pressed = Date()
         do {
             let look = try await Roblox.look(lookRequest(definition: body, wear: wear))
-            try await install(look)
+            try await install(look, since: pressed)
             if Build.key(profile.definition) == Build.key(body) { profile.definition = look.definition }
             profile.drawn = asked
             return true
@@ -409,18 +412,21 @@ final class Store: ObservableObject {
         }
     }
 
-    private func install(_ look: Look) async throws {
+    /// `t0` is the moment the wear was asked for, so `probe.log` carries one unbroken chain from the
+    /// tap to the character on screen — "about fifteen seconds" has to name a stage before anything
+    /// is changed to fix it. t1 = OBJ on disk, t2 = mesh parsed and geometry built, t3 = the store
+    /// version bumped (the view rebuilds on that), t4 = the round picture replaced.
+    private func install(_ look: Look, since t0: Date) async throws {
         // The model comes from our own service, so it is installed first: the character has to appear
         // even when the phone cannot reach Roblox's CDN for the round picture. That CDN fetch used to
         // run first and throw, which left a fresh avatar with no model and a spinner where it should be.
-        let started = Date()
-        Probe.say("install: \(look.obj)")
-        try await ModelFiles.install(look)
+        Probe.say("wear t0 asked obj=\(look.obj)")
+        try await ModelFiles.install(look, since: t0)
         // On stage the moment the mesh is. The round picture is a second, slower fetch (Roblox's CDN,
         // up to a minute when that host is having a bad day); waiting for it before bumping the
         // version is what made a wear feel like fifteen seconds even when the model was local.
         modelVersion += 1
-        Probe.say("install: on stage in \(Probe.ms(started))")
+        Probe.say("wear t3 stage \(Probe.ms(t0))")
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,
            let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {
@@ -433,7 +439,7 @@ final class Store: ObservableObject {
         } else {
             note("The round picture couldn't be redrawn, so it still shows the old look.")
         }
-        Probe.say("install: picture done in \(Probe.ms(started))")
+        Probe.say("wear t4 picture \(Probe.ms(t0))")
     }
 
     private static var photographs: Bool {
