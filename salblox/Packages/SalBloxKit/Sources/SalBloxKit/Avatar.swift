@@ -35,8 +35,12 @@ public func lookRequest(user: String) -> Data {
 
 public func lookRequest(definition: String?, wear items: [Item]) -> Data {
     let base = definition.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? NSNull()
+    // The on-disk look cache is keyed by these exact bytes. Sorted keys and a sorted wear list mean
+    // the same outfit always hashes the same — an unsorted dictionary order is how a cache that
+    // exists stops hitting between launches.
     let wear = items.map { ["id": $0.id, "bundle": $0.bundle] as [String: Any] }
-    return (try? JSONSerialization.data(withJSONObject: ["base": base, "wear": wear])) ?? Data()
+        .sorted { (($0["id"] as? Int64) ?? 0) < (($1["id"] as? Int64) ?? 0) }
+    return (try? JSONSerialization.data(withJSONObject: ["base": base, "wear": wear], options: [.sortedKeys])) ?? Data()
 }
 
 public enum Build {

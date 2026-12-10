@@ -125,8 +125,13 @@ enum Roblox {
     }
 
     static func look(_ body: Data) async throws -> Look {
+        let started = Date()
         let key = lookKey(body)
-        if let kept = cachedLook(key) { return kept }
+        if let kept = cachedLook(key) {
+            Probe.say("look: cache hit \(Probe.ms(started)) key=\(key.prefix(8))")
+            return kept
+        }
+        Probe.say("look: cache miss key=\(key.prefix(8)) body=\(body.count) B")
         guard let url = URL(string: service + "/look") else { throw BloxError.said("The avatar service isn't set up in this build.") }
         // The service answers a warm avatar in ~1 s, so a request that has not come back in half a
         // minute is a dead connection, not a slow render: ask once more instead of spinning forever.
@@ -143,6 +148,7 @@ enum Roblox {
         if let look = Parse.look(reply.0) {
             try? FileManager.default.createDirectory(at: lookCache, withIntermediateDirectories: true)
             try? reply.0.write(to: lookCache.appendingPathComponent(key + ".json"), options: .atomic)
+            Probe.say("look: service rendered in \(Probe.ms(started)) key=\(key.prefix(8))")
             return look
         }
         if let words = Parse.lookError(reply.0) { throw BloxError.said(words) }

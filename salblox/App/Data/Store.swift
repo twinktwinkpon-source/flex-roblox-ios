@@ -413,8 +413,14 @@ final class Store: ObservableObject {
         // The model comes from our own service, so it is installed first: the character has to appear
         // even when the phone cannot reach Roblox's CDN for the round picture. That CDN fetch used to
         // run first and throw, which left a fresh avatar with no model and a spinner where it should be.
+        let started = Date()
         Probe.say("install: \(look.obj)")
         try await ModelFiles.install(look)
+        // On stage the moment the mesh is. The round picture is a second, slower fetch (Roblox's CDN,
+        // up to a minute when that host is having a bad day); waiting for it before bumping the
+        // version is what made a wear feel like fifteen seconds even when the model was local.
+        modelVersion += 1
+        Probe.say("install: on stage in \(Probe.ms(started))")
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,
            let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {
@@ -427,7 +433,7 @@ final class Store: ObservableObject {
         } else {
             note("The round picture couldn't be redrawn, so it still shows the old look.")
         }
-        modelVersion += 1
+        Probe.say("install: picture done in \(Probe.ms(started))")
     }
 
     private static var photographs: Bool {

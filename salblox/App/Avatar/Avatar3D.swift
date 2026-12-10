@@ -52,12 +52,13 @@ enum ModelFiles {
     @discardableResult
     static func install(_ look: Look) async throws -> Bool {
         let files = FileManager.default
+        let started = Date()
         let stamp = fingerprint(look)
         let kept = root.appendingPathComponent(stamp, isDirectory: true)
         let ready = kept.appendingPathComponent("done")
         let unchanged = key == stamp && files.fileExists(atPath: ready.path)
-        Probe.say("model: \(stamp.prefix(10)) onDevice=\(unchanged)")
         if !files.fileExists(atPath: ready.path) {
+            Probe.say("model: \(stamp.prefix(10)) downloading (no folder for this outfit)")
             try files.createDirectory(at: root, withIntermediateDirectories: true)
             let fresh = root.appendingPathComponent("\(stamp).part-\(UUID().uuidString)", isDirectory: true)
             defer { try? files.removeItem(at: fresh) }
@@ -77,12 +78,15 @@ enum ModelFiles {
             try? files.removeItem(at: kept)
             try files.moveItem(at: fresh, to: kept)
             prune(keeping: stamp)
+            Probe.say("model: \(stamp.prefix(10)) fetched in \(Probe.ms(started))")
         }
         try? Data(stamp.utf8).write(to: keyFile, options: .atomic)
+        let parse = Date()
         guard let model = await AvatarScene.read(kept) else {
             throw BloxError.said("The avatar service sent a model the app can't read.")
         }
         await AvatarScene.use(model)
+        Probe.say("model: \(stamp.prefix(10)) onDevice=\(unchanged) total=\(Probe.ms(started)) parse=\(Probe.ms(parse))")
         return !unchanged
     }
 
@@ -144,7 +148,7 @@ final class AvatarStage3D {
 
 @MainActor
 enum AvatarScene {
-    private static var shared: (geometry: SCNGeometry, min: [Float], max: [Float])?
+    private static var shared: (geometry: SCNGeometry, min: [Float], max: [Float], stance: Float)?
 
     nonisolated static func read(_ folder: URL) async -> AvatarModel? {
         await Task.detached(priority: .userInitiated) { () -> AvatarModel? in
@@ -196,7 +200,24 @@ enum AvatarScene {
             return m
         }
         let b = mesh.bounds
-        shared = (geometry, b.min, b.max)
+        // How wide the shoes are. The whole mesh's x/z extent is the arms, and a disc cut to that
+        // is wider than the character and reads as a stage; the bottom 6% of the height is feet.
+        let foot = b.min[1] + (b.max[1] - b.min[1]) * 0.06
+        var low = (x: Float.infinity, z: Float.infinity)
+        var high = (x: -Float.infinity, z: -Float.infinity)
+        var i = 0
+        while i + 2 < mesh.positions.count {
+            if mesh.positions[i + 1] <= foot {
+                let x = mesh.positions[i], z = mesh.positions[i + 2]
+                low.x = min(low.x, x)
+                low.z = min(low.z, z)
+                high.x = max(high.x, x)
+                high.z = max(high.z, z)
+            }
+            i += 3
+        }
+        let stance = low.x.isFinite && high.x.isFinite ? max(high.x - low.x, high.z - low.z) : 0
+        shared = (geometry, b.min, b.max, stance)
     }
 
     // The original's Avatar page: the character stands centred on a round podium, the camera at
@@ -255,7 +276,7 @@ enum AvatarScene {
 
         let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model,
                                   eye: eye, podium: podium, floor: floor, dark: dark)
-        fit(stage, lo: built.min, hi: built.max)
+        fit(stage, lo: built.min, hi: built.max, stance: built.stance)
         return stage
     }
 
@@ -264,32 +285,37 @@ enum AvatarScene {
     static func refresh(into stage: AvatarStage3D) -> Bool {
         guard let built = shared else { return false }
         stage.model.geometry = built.geometry
-        fit(stage, lo: built.min, hi: built.max)
+        fit(stage, lo: built.min, hi: built.max, stance: built.stance)
         return true
     }
 
-    /// Frame whatever mesh is in the scene: centre it, put the camera at chest height and the floor
-    /// under its feet. Re-run on every geometry swap because a hat changes the height.
-    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float]) {
+    /// Frame whatever mesh is in the scene: the shoes on the disc, the eye where the owner's own
+    /// source puts it (Avatar3D.make: a tenth of the height farther back than a tight fit, the eye
+    /// 3% of the height above the middle, looking at the middle), the floor under the feet.
+    /// Re-run on every geometry swap because a hat changes the height.
+    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float], stance: Float) {
         guard hi[1] > lo[1] else { return }
         let height = hi[1] - lo[1]
         let width = max(hi[0] - lo[0], hi[2] - lo[2])
-        let distance = max(max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.08, width * 2.4) * 1.22
+        let distance = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.12
 
-        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
-        stage.eye.position = SCNVector3(0, height * 0.10, -distance)      // chest height, 60% up from the feet
-        stage.eye.look(at: SCNVector3(0, height * 0.01, 0))                // just under centre: the podium shows
+        // y = 0 is the ground, and the feet are exactly on it. Centring the mesh on its own middle
+        // is what made a breathing bob read as levitation and a roll swing the shoes off the disc:
+        // the pivot was the belly, so every idle frame moved the feet and the character hung.
+        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2)
+        stage.eye.position = SCNVector3(0, height * 0.53, -distance)   // 3% of the height above the middle
+        stage.eye.look(at: SCNVector3(0, height * 0.50, 0))
 
-        let disc = SCNCylinder(radius: CGFloat(width * 0.62), height: 0.06)
+        let disc = SCNCylinder(radius: CGFloat(max(stance, width * 0.12) * 0.85), height: 0.06)
         let discMaterial = SCNMaterial()
         discMaterial.lightingModel = .lambert
         discMaterial.diffuse.contents = stage.dark ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.82, alpha: 1)
         disc.materials = [discMaterial]
         stage.podium.geometry = disc
-        stage.podium.position = SCNVector3(0, -(height / 2) - 0.03, 0)
+        stage.podium.position = SCNVector3(0, -0.03, 0)                 // its top is the soles' plane
 
-        // At the feet, not at the model's centre: y=0 is waist height once the rig is recentred,
-        // and a floor there cuts the character in half (the podium was buried under it).
+        // The floor is the disc's own bottom, one hair lower: the soles (y=0) sit on the disc, the
+        // disc on the floor, and nothing is drawn through the character's shins.
         let plane = SCNPlane(width: CGFloat(width) * 6, height: CGFloat(distance) * 6)
         let floorMaterial = SCNMaterial()
         floorMaterial.lightingModel = .lambert
@@ -297,7 +323,7 @@ enum AvatarScene {
         floorMaterial.isDoubleSided = true
         plane.materials = [floorMaterial]
         stage.floor.geometry = plane
-        stage.floor.position = SCNVector3(0, -(height / 2) - 0.06, 0)
+        stage.floor.position = SCNVector3(0, -0.065, 0)
 
         stage.height = height
         stage.width = width
@@ -357,9 +383,11 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         if !touching { angle += dt * 0.0209 }             // 1.2°/s, frame-rate independent
         let t = Float(time)
         stage.turntable.eulerAngles.y = angle
-        stage.sway.position.y = sin(t * 1.45) * 0.006 * stage.height          // ±0.6% of the height
-        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.014                       // ±0.8°
-        stage.sway.eulerAngles.x = sin(t * 0.62 + 0.8) * 0.005                // a slow lean, so it never reads as a flat spin
+        // A standing idle may never lift the shoes. The pivot is the soles now, so a small roll
+        // swings the body over the feet; there is no vertical bob — that was the levitation.
+        stage.sway.position.y = 0
+        stage.sway.eulerAngles.z = sin(t * 0.9) * 0.008                 // ±0.46° over the feet
+        stage.sway.eulerAngles.x = 0
     }
 }
 
