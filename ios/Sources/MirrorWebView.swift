@@ -87,6 +87,25 @@ struct MirrorWebView: UIViewRepresentable {
         // The native app has no drawer, so the button reads as "this is a website"; the logo,
         // the account avatar, search, Robux and settings stay.
         'button.menu-button,.btn-navigation-nav-menu-md{display:none!important}',
+        // The marketing logo is a website's front door: roblox.com's header puts it top-left, and
+        // it is the one element of the bar the native app never draws — the app's home header
+        // starts with the user's own avatar. So the mark goes and the avatar takes the left slot.
+        // The bar is `#header > .container-fluid` laid out flex/space-between: the left block is
+        // `.rbx-navbar-header` (0 once the mark is gone) and the right group `.navbar-right` is a
+        // DIV floating a UL of LIs. Do NOT widen that DIV — `width:100%` there pulls the UL to
+        // x=0 and the three buttons land on top of the avatar (measured: 0 / 40 / 80). Leave the
+        // group where space-between puts it (x=230) and lift only the avatar LI out of the flow,
+        // naming the UL because the LIs carry a Tailwind `[&>li]:relative`. Measured on /home at
+        // 390x844 with the iPhone UA: avatar LI 230 → 8, buttons unchanged at 270 / 310 / 350.
+        '#header a.navbar-brand{display:none!important}',
+        '#header .rbx-navbar-header{flex:0 0 0!important;width:0!important;min-width:0!important}',
+        '#header .navbar-right>ul>li:first-child{position:absolute!important;left:8px!important;',
+        'top:0!important;margin:0!important;padding:0!important}',
+        // The catalog's filter panel writes its state into a fixed alert pinned 40 px above the
+        // viewport. It is never on screen, but it is in the accessibility tree, so VoiceOver
+        // reads "Errors exist in Filter tab" the moment the Marketplace tab opens — a web
+        // artifact with no native counterpart.
+        '.alert.alert-warning{display:none!important}',
         // With that row gone the fixed header would keep its 74 px and leave a blank band, so
         // the bar shrinks to the height of the icon row and the page moves up with it.
         '.navbar-fixed-top.rbx-header{height:48px!important}',
