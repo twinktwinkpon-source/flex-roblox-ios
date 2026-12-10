@@ -4,6 +4,7 @@ import SalBloxKit
 import SceneKit
 import UIKit
 import CryptoKit
+import simd
 
 /// The avatar model, kept on disk per outfit.
 ///
@@ -118,30 +119,305 @@ enum ModelFiles {
     }
 }
 
-struct AvatarModel: @unchecked Sendable {
-    let mesh: Mesh
-    let materials: [String: MeshMaterial]
-    let pictures: [String: UIImage]
+// MARK: - the parts of a character
+
+/// One `g` group of the OBJ: a body part (the service names them `Player1…Player15`) or a held
+/// item (`Handle1`). `parseObj` in SalBloxKit merges groups that share a material — which is right
+/// for a single painted mesh and wrong for a rig: the head and both arms share `Player1Mtl`, so a
+/// material split cannot tell a shoulder from an elbow. Splitting on `g` gives the real parts.
+struct ObjGroup {
+    let name: String
+    var material: String = ""
+    var positions: [Float] = []
+    var normals: [Float] = []
+    var uvs: [Float] = []
+    var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+    var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+
+    var corners: Int { positions.count / 3 }
+    var centre: SIMD3<Float> { (lo + hi) / 2 }
+    var size: SIMD3<Float> { hi - lo }
+    var isBody: Bool { name.hasPrefix("Player") }
+
+    mutating func add(_ p: SIMD3<Float>, _ uv: SIMD2<Float>, _ n: SIMD3<Float>) {
+        positions += [p.x, p.y, p.z]
+        uvs += [uv.x, uv.y]
+        normals += [n.x, n.y, n.z]
+        lo = simd_min(lo, p)
+        hi = simd_max(hi, p)
+    }
 }
 
-/// The built scene: the turntable (yaw), a sway pivot (the idle), a soft floor shadow and the model
-/// itself, so a new look can replace the geometry without throwing the camera and idle phase away.
+/// Split an OBJ into its `g` groups, keeping the file's own uvs and normals. Triangles only, the
+/// way the service writes them; a file with quads is fanned.
+func splitObj(_ text: String) -> [ObjGroup] {
+    var v: [Float] = [], vt: [Float] = [], vn: [Float] = []
+    var groups: [ObjGroup] = []
+
+    func number(_ fields: [Substring], _ n: Int) -> [Float]? {
+        let got = fields.prefix(n).compactMap { Float($0) }
+        return got.count == n ? got : nil
+    }
+
+    for line in text.split(whereSeparator: \.isNewline) {
+        let f = line.split(separator: " ", omittingEmptySubsequences: true)
+        guard let kind = f.first else { continue }
+        switch kind {
+        case "v":
+            if let n = number(Array(f.dropFirst()), 3) { v += n }
+        case "vt":
+            if let n = number(Array(f.dropFirst()), 2) { vt += n }
+        case "vn":
+            if let n = number(Array(f.dropFirst()), 3) { vn += n }
+        case "g":
+            let name = f.dropFirst().joined(separator: " ")
+            if groups.last?.name != name || groups.isEmpty { groups.append(ObjGroup(name: name.isEmpty ? "Part" : name)) }
+        case "usemtl":
+            if groups.isEmpty { groups.append(ObjGroup(name: "Part")) }
+            groups[groups.count - 1].material = f.dropFirst().joined(separator: " ")
+        case "f":
+            if groups.isEmpty { groups.append(ObjGroup(name: "Part")) }
+            let ids: [(Int, Int?, Int?)] = f.dropFirst().compactMap { token in
+                let bits = token.split(separator: "/", omittingEmptySubsequences: false)
+                guard let p = Int(bits[0]) else { return nil }
+                let uv = bits.count > 1 ? Int(bits[1]) : nil
+                let n = bits.count > 2 ? Int(bits[2]) : nil
+                return (p, uv, n)
+            }
+            guard ids.count >= 3 else { continue }
+            let last = groups.count - 1
+            for k in 1..<(ids.count - 1) {
+                for (id, uvId, nId) in [ids[0], ids[k], ids[k + 1]] {
+                    let p = (id > 0 ? id - 1 : v.count / 3 + id) * 3
+                    guard p >= 0, p + 2 < v.count else { continue }
+                    let point = SIMD3<Float>(v[p], v[p + 1], v[p + 2])
+                    var uv = SIMD2<Float>(0, 0)
+                    if let uvId {
+                        let at = (uvId > 0 ? uvId - 1 : vt.count / 2 + uvId) * 2
+                        if at >= 0, at + 1 < vt.count { uv = SIMD2<Float>(vt[at], 1 - vt[at + 1]) }
+                    }
+                    var normal = SIMD3<Float>(0, 1, 0)
+                    if let nId {
+                        let at = (nId > 0 ? nId - 1 : vn.count / 3 + nId) * 3
+                        if at >= 0, at + 2 < vn.count { normal = SIMD3<Float>(vn[at], vn[at + 1], vn[at + 2]) }
+                    }
+                    groups[last].add(point, uv, normal)
+                }
+            }
+        default:
+            break
+        }
+    }
+    return groups.filter { $0.corners >= 3 }
+}
+
+struct AvatarModel: @unchecked Sendable {
+    let parts: [ObjGroup]
+    let materials: [String: MeshMaterial]
+    let pictures: [String: UIImage]
+    let lo: SIMD3<Float>
+    let hi: SIMD3<Float>
+}
+
+// MARK: - the rig
+
+/// The R15 skeleton and the keyframes, both taken from Roblox itself (`assetdelivery`).
+///
+/// `AvatarRig.json` is built by `rigwork/export.js` out of two downloads:
+///   * the R15 body parts of the "2018 Rthro Man" bundle — fourteen MeshParts whose
+///     `*RigAttachment` children carry the joint CFrames, which is where the bone centres and
+///     sizes come from;
+///   * `Locomotion_Rthro_Idle` (the idle of the official "Rthro Animation Package", bundle 356) —
+///     a KeyframeSequence: 241 keyframes of 10 s, a `Pose` per bone, each with a CFrame.
+/// Nothing in the file is invented here; the poses are the ones Roblox ships.
+enum AvatarRig {
+    struct Bone: Decodable {
+        let name: String
+        let parent: String?
+        let center: [Float]
+        let size: [Float]
+        /// False for the humanoid's root: it is a bone in the animation but there is no visible
+        /// part to hang off it, and letting it win a part in the nearest-bone match puts the chest
+        /// on the hips.
+        let hasPart: Bool?
+    }
+    struct Track: Decodable { let name: String; let parent: String?; let keys: [[Float]] }
+    struct Clip: Decodable { let name: String; let duration: Float; let loop: Bool; let bones: [Track] }
+    struct Rig: Decodable { let rig: [Bone]; let clips: [Clip] }
+
+    static let shared: Rig? = read()
+
+    private static func read() -> Rig? {
+        let began = Date()
+        guard let url = Bundle.main.url(forResource: "AvatarRig", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(Rig.self, from: data),
+              let clip = file.clips.first, !clip.bones.isEmpty else {
+            Probe.say("rig: no AvatarRig.json in the bundle — the avatar falls back to node motion")
+            return nil
+        }
+        let keys = clip.bones.map { $0.keys.count }.max() ?? 0
+        Probe.say("rig: \(file.rig.count) bones, clip \"\(clip.name)\" \(clip.duration)s loop=\(clip.loop), up to \(keys) keys per bone (decoded in \(Probe.ms(began)))")
+        return file
+    }
+}
+
+/// Which part of the character follows which bone.
+///
+/// The parts come in the OBJ's own numbers, the bones in the R15 rig's studs, so the skeleton is
+/// scaled onto the character first (per axis — a blocky body is wider and shorter than the Rthro
+/// rig it is being matched to). Every part then takes the bone whose fitted centre is nearest; the
+/// leftover part (a hat, a held item) goes to the bone nearest to it, which is what makes a hat
+/// ride the head. Pivots are the midpoint between the two boxes a joint separates, so a shoulder
+/// turns where the arm actually meets the torso.
+struct RigBinding {
+    var parts: [String: [ObjGroup]] = [:]
+    var boxes: [String: (lo: SIMD3<Float>, hi: SIMD3<Float>)] = [:]
+    var pivot: [String: SIMD3<Float>] = [:]
+    var matched = 0
+}
+
+enum RigBinder {
+    static func bind(_ parts: [ObjGroup], rig: [AvatarRig.Bone]) -> RigBinding? {
+        guard parts.count >= 10, rig.count >= 10 else { return nil }
+        let centres = rig.map { v($0.center) }
+        let sizes = rig.map { v($0.size) }
+        let avLo = parts.reduce(SIMD3<Float>(repeating: .greatestFiniteMagnitude)) { simd_min($0, $1.lo) }
+        let avHi = parts.reduce(SIMD3<Float>(repeating: -.greatestFiniteMagnitude)) { simd_max($0, $1.hi) }
+        let avMid = (avLo + avHi) / 2
+        var rLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), rHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for i in rig.indices {
+            rLo = simd_min(rLo, centres[i] - sizes[i] / 2)
+            rHi = simd_max(rHi, centres[i] + sizes[i] / 2)
+        }
+        let rMid = (rLo + rHi) / 2
+        let scale = (avHi - avLo) / simd_max(rHi - rLo, SIMD3<Float>(repeating: 0.001))
+        let fitted = centres.map { ($0 - rMid) * scale + avMid }
+
+        // cheapest pairs first, one part per bone; whatever is left over (a hat, a held item) rides
+        // the bone nearest to it, which is what makes a hat turn with the head
+        let visible = Set(rig.indices.filter { rig[$0].hasPart ?? true })
+        var pairs: [(Float, Int, Int)] = []
+        for (g, part) in parts.enumerated() {
+            for (b, target) in fitted.enumerated() where visible.contains(b) {
+                pairs.append((simd_length(part.centre - target), g, b))
+            }
+        }
+        pairs.sort { $0.0 < $1.0 }
+        var tookPart = Set<Int>(), tookBone = Set<Int>()
+        var owned: [Int: [Int]] = [:]                     // bone index -> part indices (primary first)
+        for (_, g, b) in pairs where !tookPart.contains(g) && !tookBone.contains(b) {
+            tookPart.insert(g); tookBone.insert(b); owned[b] = [g]
+        }
+        for g in parts.indices where !tookPart.contains(g) {
+            var best = (Float.greatestFiniteMagnitude, 0)
+            for (b, target) in fitted.enumerated() where visible.contains(b) {
+                let d = simd_length(parts[g].centre - target)
+                if d < best.0 { best = (d, b) }
+            }
+            owned[best.1, default: []].append(g)
+        }
+
+        var binding = RigBinding()
+        for (b, list) in owned {
+            let bone = rig[b].name
+            // the pivot is measured on the body part the bone owns, never on a hat hung off it:
+            // a hat can be the cheapest match (it sits right on the head) and it is the wrong box
+            guard let primary = list.first(where: { parts[$0].isBody }) ?? list.first else { continue }
+            binding.parts[bone] = list.map { parts[$0] }
+            binding.boxes[bone] = (parts[primary].lo, parts[primary].hi)
+        }
+        binding.matched = owned.count
+
+        // pivots: the midpoint of the closest points of the boxes the joint sits between
+        for bone in rig {
+            guard let box = binding.boxes[bone.name] else { continue }
+            guard let parentName = bone.parent, let parentBox = binding.boxes[parentName] else {
+                binding.pivot[bone.name] = (box.lo + box.hi) / 2
+                continue
+            }
+            let child = (box.lo + box.hi) / 2
+            let parent = (parentBox.lo + parentBox.hi) / 2
+            let onParent = simd_clamp(child, parentBox.lo, parentBox.hi)
+            let onChild = simd_clamp(parent, box.lo, box.hi)
+            binding.pivot[bone.name] = (onParent + onChild) / 2
+        }
+        // The root has no visible part: it sits at the waist, which is where LowerTorso turns.
+        if let lower = binding.boxes["LowerTorso"] {
+            for bone in rig where bone.parent == nil {
+                binding.pivot[bone.name] = (lower.lo + lower.hi) / 2
+            }
+        }
+        Probe.say("rig: bound \(binding.matched)/\(rig.count) bones to \(parts.count) parts" +
+                  " (head parts \(binding.parts["Head"]?.count ?? 0), torso \(binding.parts["UpperTorso"]?.count ?? 0))")
+        return binding
+    }
+
+    private static func v(_ a: [Float]) -> SIMD3<Float> {
+        SIMD3<Float>(a.count > 0 ? a[0] : 0, a.count > 1 ? a[1] : 0, a.count > 2 ? a[2] : 0)
+    }
+}
+
+/// One bone's keys, ready to be sampled. Times are seconds from the clip's start.
+struct BoneTrack {
+    let times: [Float]
+    let move: [SIMD3<Float>]
+    let turn: [simd_quatf]
+    let rest: SIMD3<Float>
+
+    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>) {
+        var t: [Float] = [], m: [SIMD3<Float>] = [], q: [simd_quatf] = []
+        for key in track.keys where key.count >= 8 {
+            t.append(key[0])
+            m.append(SIMD3<Float>(key[1], key[2], key[3]))
+            q.append(simd_quatf(ix: key[4], iy: key[5], iz: key[6], r: key[7]))
+        }
+        self.rest = rest
+        self.times = t
+        self.move = m
+        self.turn = q
+        if t.count < 2 { return nil }
+    }
+
+    /// Linear on the way, slerp on the turn — the same thing Roblox's own player does between keys.
+    func sample(_ now: Float) -> (SIMD3<Float>, simd_quatf) {
+        if now <= times[0] { return (rest + move[0], turn[0]) }
+        if now >= times[times.count - 1] { return (rest + move[move.count - 1], turn[turn.count - 1]) }
+        var lo = 0, hi = times.count - 1
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if times[mid] <= now { lo = mid } else { hi = mid }
+        }
+        let span = times[hi] - times[lo]
+        let u = span > 0.0001 ? (now - times[lo]) / span : 0
+        return (rest + move[lo] + (move[hi] - move[lo]) * u, simd_slerp(turn[lo], turn[hi], u))
+    }
+}
+
+/// The built scene: the turntable (yaw), the body (either one mesh, or one node per bone), a soft
+/// floor shadow and the camera, so a new look can replace the character without throwing the
+/// camera away.
 final class AvatarStage3D {
     let scene: SCNScene
     let turntable: SCNNode
-    let sway: SCNNode
-    let model: SCNNode
+    let body: SCNNode
     let shadow: SCNNode
     let eye: SCNNode
+    var tracks: [(node: SCNNode, track: BoneTrack)] = []
+    /// Where the bone tree's own origin ended up in the OBJ's coordinates: the chain of pivots
+    /// re-centres the character on the root bone, so `fit` has to undo exactly that much and no more.
+    var ground = SIMD3<Float>(repeating: 0)
+    var duration: Float = 0
+    var rigged = false
+    var zoom: Float = 1
     var height: Float = 1
     var width: Float = 1
     var distance: Float = 1
 
-    init(scene: SCNScene, turntable: SCNNode, sway: SCNNode, model: SCNNode, shadow: SCNNode, eye: SCNNode) {
+    init(scene: SCNScene, turntable: SCNNode, body: SCNNode, shadow: SCNNode, eye: SCNNode) {
         self.scene = scene
         self.turntable = turntable
-        self.sway = sway
-        self.model = model
+        self.body = body
         self.shadow = shadow
         self.eye = eye
     }
@@ -177,19 +453,22 @@ enum AvatarShadow {
 
 @MainActor
 enum AvatarScene {
-    private static var shared: (geometry: SCNGeometry, min: [Float], max: [Float])?
+    private static var model: AvatarModel?
 
     nonisolated static func read(_ folder: URL) async -> AvatarModel? {
         await Task.detached(priority: .userInitiated) { () -> AvatarModel? in
             guard let obj = try? String(contentsOf: folder.appendingPathComponent("a.obj"), encoding: .utf8) else { return nil }
-            let mesh = parseObj(obj)
-            guard mesh.corners > 0, !mesh.parts.isEmpty else { return nil }
+            let groups = splitObj(obj)
+            guard !groups.isEmpty else { return nil }
             let materials = (try? String(contentsOf: folder.appendingPathComponent("a.mtl"), encoding: .utf8)).map(parseMtl) ?? [:]
             var pictures: [String: UIImage] = [:]
             for file in Set(materials.values.compactMap(\.texture)) {
                 if let data = try? Data(contentsOf: folder.appendingPathComponent(file)) { pictures[file] = UIImage(data: data) }
             }
-            return AvatarModel(mesh: mesh, materials: materials, pictures: pictures)
+            var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+            var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+            for g in groups { lo = simd_min(lo, g.lo); hi = simd_max(hi, g.hi) }
+            return AvatarModel(parts: groups, materials: materials, pictures: pictures, lo: lo, hi: hi)
         }.value
     }
 
@@ -199,37 +478,10 @@ enum AvatarScene {
         return true
     }
 
-    static func forget() { shared = nil }
+    static func forget() { model = nil }
 
-    static func use(_ model: AvatarModel) {
-        let mesh = model.mesh
-        func source(_ values: [Float], _ semantic: SCNGeometrySource.Semantic, _ width: Int) -> SCNGeometrySource {
-            let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
-            return SCNGeometrySource(data: data, semantic: semantic, vectorCount: values.count / width, usesFloatComponents: true,
-                                     componentsPerVector: width, bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
-                                     dataStride: MemoryLayout<Float>.size * width)
-        }
-        let elements = mesh.parts.map { part in
-            SCNGeometryElement(data: part.indices.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
-                               primitiveCount: part.indices.count / 3, bytesPerIndex: MemoryLayout<Int32>.size)
-        }
-        let geometry = SCNGeometry(sources: [source(mesh.positions, .vertex, 3), source(mesh.normals, .normal, 3),
-                                             source(mesh.uvs, .texcoord, 2)], elements: elements)
-        geometry.materials = mesh.parts.map { part in
-            let m = SCNMaterial()
-            m.lightingModel = .lambert
-            m.isDoubleSided = true
-            let info = model.materials[part.material]
-            if let file = info?.texture, let picture = model.pictures[file] {
-                m.diffuse.contents = picture
-                m.diffuse.mipFilter = .linear
-            } else if let c = info?.colour {
-                m.diffuse.contents = UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1)
-            }
-            return m
-        }
-        let b = mesh.bounds
-        shared = (geometry, b.min, b.max)
+    static func use(_ fresh: AvatarModel) {
+        model = fresh
     }
 
     // The original's Avatar page, copied rather than re-invented (roblox-larp-src, Avatar3D.make):
@@ -243,15 +495,13 @@ enum AvatarScene {
     //     floor, so the figure is not floating — that is `AvatarShadow`, a flat gradient with no
     //     geometry you can see the edges of.
     static func make() -> AvatarStage3D? {
-        guard let built = shared else { return nil }
+        guard let model else { return nil }
         let scene = SCNScene()
         scene.background.contents = UIColor.clear
 
-        let model = SCNNode(geometry: built.geometry)
-        let sway = SCNNode()
-        sway.addChildNode(model)
+        let body = SCNNode()
         let turntable = SCNNode()
-        turntable.addChildNode(sway)
+        turntable.addChildNode(body)
         scene.rootNode.addChildNode(turntable)
 
         let plane = SCNPlane(width: 1, height: 1)
@@ -288,46 +538,130 @@ enum AvatarScene {
         key.eulerAngles = SCNVector3(-0.5, Float.pi + 0.5, 0)
         scene.rootNode.addChildNode(key)
 
-        let stage = AvatarStage3D(scene: scene, turntable: turntable, sway: sway, model: model, shadow: shadow, eye: eye)
-        fit(stage, lo: built.min, hi: built.max)
+        let stage = AvatarStage3D(scene: scene, turntable: turntable, body: body, shadow: shadow, eye: eye)
+        dress(stage, with: model)
         return stage
     }
 
-    /// Replace the character in an existing scene. The camera and the idle phase survive, so
-    /// putting on a hat does not throw the view back to frame zero.
+    /// Put this model into an existing stage. The camera, the yaw and the clock survive, so putting
+    /// on a hat does not throw the view back to frame zero or restart the idle.
+    @discardableResult
     static func refresh(into stage: AvatarStage3D) -> Bool {
-        guard let built = shared else { return false }
-        stage.model.geometry = built.geometry
-        fit(stage, lo: built.min, hi: built.max)
+        guard let model else { return false }
+        dress(stage, with: model)
         return true
     }
 
-    /// Frame whatever mesh is in the scene, exactly as the original does it: the model is moved so
+    /// Build the character: a bone tree driven by Roblox's keyframes when the rig is in the bundle,
+    /// one static mesh when it is not.
+    private static func dress(_ stage: AvatarStage3D, with model: AvatarModel) {
+        for child in stage.body.childNodes { child.removeFromParentNode() }
+        stage.tracks = []
+        stage.duration = 0
+        stage.rigged = false
+        stage.ground = .zero
+
+        if let rig = AvatarRig.shared, let clip = rig.clips.first,
+           let binding = RigBinder.bind(model.parts, rig: rig.rig) {
+            let nodes = build(binding: binding, rig: rig.rig, model: model, clip: clip, into: stage)
+            stage.rigged = !stage.tracks.isEmpty
+            stage.duration = clip.duration
+            stage.ground = rig.rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
+            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated, \(clip.duration)s")
+        } else {
+            for part in model.parts {
+                let node = SCNNode(geometry: geometry(part, model))
+                stage.body.addChildNode(node)
+            }
+            Probe.say("rig: no skeleton — the figure is one static mesh, \(model.parts.count) parts")
+        }
+        fit(stage, lo: model.lo, hi: model.hi)
+    }
+
+    private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
+                              clip: AvatarRig.Clip, into stage: AvatarStage3D) -> Int {
+        var nodes: [String: SCNNode] = [:]
+        var made = 0
+        for bone in rig {
+            let node = SCNNode()
+            node.name = bone.name
+            let pivot = binding.pivot[bone.name] ?? SIMD3<Float>(repeating: 0)
+            let anchor = bone.parent.flatMap { binding.pivot[$0] } ?? pivot
+            node.simdPosition = pivot - anchor
+            if let parent = bone.parent, let up = nodes[parent] { up.addChildNode(node) } else { stage.body.addChildNode(node) }
+            nodes[bone.name] = node
+
+            // the parts this bone owns hang off it, pushed back by the pivot so the character keeps
+            // the pose the service drew — only the joints move
+            for part in binding.parts[bone.name] ?? [] {
+                let mesh = SCNNode(geometry: geometry(part, model))
+                mesh.simdPosition = -pivot
+                node.addChildNode(mesh)
+            }
+            made += 1
+        }
+        for track in clip.bones {
+            guard let node = nodes[track.name] else { continue }
+            guard let playing = BoneTrack(track, rest: node.simdPosition) else { continue }
+            stage.tracks.append((node, playing))
+        }
+        return made
+    }
+
+    /// One part as geometry. Vertex colours are not in the OBJ; the material names the MTL entry,
+    /// which names either a texture or a flat colour.
+    private static func geometry(_ part: ObjGroup, _ model: AvatarModel) -> SCNGeometry {
+        func source(_ values: [Float], _ semantic: SCNGeometrySource.Semantic, _ width: Int) -> SCNGeometrySource {
+            let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
+            return SCNGeometrySource(data: data, semantic: semantic, vectorCount: values.count / width, usesFloatComponents: true,
+                                     componentsPerVector: width, bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                                     dataStride: MemoryLayout<Float>.size * width)
+        }
+        let index = (0..<Int32(part.corners)).map { $0 }
+        let element = SCNGeometryElement(data: index.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
+                                         primitiveCount: part.corners / 3, bytesPerIndex: MemoryLayout<Int32>.size)
+        let built = SCNGeometry(sources: [source(part.positions, .vertex, 3), source(part.normals, .normal, 3),
+                                          source(part.uvs, .texcoord, 2)], elements: [element])
+        let m = SCNMaterial()
+        m.lightingModel = .lambert
+        m.isDoubleSided = true
+        let info = model.materials[part.material]
+        if let file = info?.texture, let picture = model.pictures[file] {
+            m.diffuse.contents = picture
+            m.diffuse.mipFilter = .linear
+        } else if let c = info?.colour {
+            m.diffuse.contents = UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1)
+        }
+        built.materials = [m]
+        return built
+    }
+
+    /// Frame whatever is in the scene, exactly as the original does it: the model is moved so
     /// its bounding-box centre is the origin, the eye stands `0.03 × height` above that centre at
     /// `1.1 ×` the tight fit and looks straight at it. `lo`/`hi` are the OBJ's own world numbers
     /// (y≈100 on this rig), so the position is a translation of real coordinates — the same array
     /// the geometry was built from, no scale is applied anywhere. Re-run on every geometry swap
     /// because a hat changes the height.
-    private static func fit(_ stage: AvatarStage3D, lo: [Float], hi: [Float]) {
-        guard hi[1] > lo[1] else { return }
-        let height = hi[1] - lo[1]
-        let width = max(hi[0] - lo[0], hi[2] - lo[2])
+    private static func fit(_ stage: AvatarStage3D, lo: SIMD3<Float>, hi: SIMD3<Float>) {
+        guard hi.y > lo.y else { return }
+        let height = hi.y - lo.y
+        let width = max(hi.x - lo.x, hi.z - lo.z)
         let distance = max(height, width) / 2 / tan(15 * Float.pi / 180) * 1.1
+        let centre = (lo + hi) / 2
 
-        stage.model.position = SCNVector3(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -(lo[2] + hi[2]) / 2)
-        // The soles sit at -height/2 once the bbox centre owns the origin. The pool of shade is laid
-        // there, 1.35 × the width across and 0.62 of that deep: wide and shallow, the way a soft
-        // light on a floor looks from a camera at chest height. A hair below the soles so it can
-        // never paint over them.
+        // The bone chain re-centres the character on the root bone (each node carries only the
+        // distance to its parent's pivot), so the one translation that puts the bbox centre on the
+        // origin is `centre` measured from that root — not from zero.
+        stage.body.simdPosition = -(centre - stage.ground)
         stage.shadow.position = SCNVector3(0, -(height / 2) - height * 0.002, 0)
         stage.shadow.scale = SCNVector3(width * 1.35, width * 0.62, 1)
-        stage.eye.position = SCNVector3(0, height * 0.03, -distance)
+        stage.eye.position = SCNVector3(0, height * 0.03, -distance * stage.zoom)
         stage.eye.look(at: SCNVector3(0, 0, 0))
 
         stage.height = height
         stage.width = width
         stage.distance = distance
-        Probe.say("scene: lo=\(lo[0]),\(lo[1]),\(lo[2]) hi=\(hi[0]),\(hi[1]),\(hi[2]) h=\(height) w=\(width) eye=\(height * 0.03) dist=\(distance)")
+        Probe.say("scene: lo=\(lo.x),\(lo.y),\(lo.z) hi=\(hi.x),\(hi.y),\(hi.z) h=\(height) w=\(width) eye=\(height * 0.03) dist=\(distance)")
     }
 
     static func snapshot(side: CGFloat = 720) -> UIImage? {
@@ -339,20 +673,24 @@ enum AvatarScene {
     }
 }
 
-/// The idle. The model is a plain OBJ from `avatar-3d` — no skeleton, no skin, no bones in the file
-/// (checked with `grep '^o \|^g ' a.obj`: groups are meshes, never joints), so a Breather cannot
-/// drive a rig. Instead it moves the nodes: the whole character slowly turns (1.2°/s), rolls about
-/// the chest, breathes by scaling ±1.5 % and drifts sideways a little — the amplitudes are set to
-/// what an eye catches on a 260 pt stage, not to what a physics model would call a breath.
+/// The idle — Roblox's own now.
+///
+/// `AvatarRig.json` carries `Locomotion_Rthro_Idle`: 241 keyframes of ten seconds, a CFrame per
+/// bone. This class walks them once per rendered frame, slerping between the two keys that bracket
+/// the clock, and sets each bone node. Nothing here invents motion: if the file is missing, the
+/// figure is a statue and says so in probe.log, because the old handmade sway was a lie dressed as
+/// an animation.
+///
 /// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this, and
 /// the view has to say so itself once it is in a window: `isPlaying` set before a scene exists does
 /// not always survive the assignment, and a stage that draws one frame and freezes is exactly the
-/// "statue" the shots lane photographed (0 of 10660 pixels moved over 2.6 s).
+/// "statue" the shots lane once photographed (0 of 10660 pixels moved over 2.6 s).
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
     var shownVersion = -1            // which store.modelVersion the view already shows
     var touching = false
+    var zoom: Float = 1
     private var last: TimeInterval = 0
     private var dawn: TimeInterval = 0     // the first tick's time
     private var frames = 0
@@ -376,19 +714,37 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         let elapsed = time - dawn
         if !told, elapsed >= 1.2 {
             told = true
-            Probe.say(String(format: "idle: %d ticks in %.2f s — roll ±2.0°, breath ±1.5%%, drift on", frames, elapsed))
+            if stage.rigged {
+                Probe.say(String(format: "idle: %d ticks in %.2f s — Rthro keyframes on %d bones, clip %.2f s",
+                                 frames, elapsed, stage.tracks.count, stage.duration))
+            } else {
+                Probe.say(String(format: "idle: %d ticks in %.2f s — no skeleton bound, fallback sway (not an animation)",
+                                 frames, elapsed))
+            }
         }
-        if !touching { angle += dt * 0.0209 }             // 1.2°/s, frame-rate independent
-        let t = Float(time)
         stage.turntable.eulerAngles.y = angle
-        // No vertical bob: the frame the model hangs from has the bbox centre at the origin (see
-        // fit), so a roll can never lift the figure or slide it off where the eyes expect it — that
-        // was the "levitation". Breathing is a scale about that same centre, and the sideways drift
-        // is horizontal only, so neither reads as a hop.
-        stage.sway.position = SCNVector3(sin(t * 0.45) * stage.width * 0.012, 0, 0)
-        stage.sway.eulerAngles = SCNVector3(sin(t * 0.37) * 0.012, 0, sin(t * 0.9) * 0.035)
-        let breath = 1 + sin(t * 1.15) * 0.015            // ±1.5 % of the figure, about its centre
-        stage.sway.scale = SCNVector3(breath, breath, breath)
+        stage.eye.position = SCNVector3(0, stage.height * 0.03, -stage.distance * stage.zoom)
+
+        guard stage.rigged, stage.duration > 0 else {
+            // No skeleton for this character (an R6 body, or a bundle without the rig file): the
+            // figure keeps the old handmade sway, and probe.log says so in as many words. It is a
+            // fallback, not Roblox's animation, and it is never reported as one.
+            if told, !stage.rigged, stage.height > 0 {
+                stage.body.eulerAngles = SCNVector3(sin(Float(time) * 0.37) * 0.012, 0, sin(Float(time) * 0.9) * 0.035)
+            }
+            return
+        }
+        var now = Float(time).truncatingRemainder(dividingBy: stage.duration)
+        if now < 0 { now += stage.duration }
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        SCNTransaction.disableActions = true
+        for (node, track) in stage.tracks {
+            let (place, turn) = track.sample(now)
+            node.simdPosition = place
+            node.simdOrientation = turn
+        }
+        SCNTransaction.commit()
     }
 }
 
@@ -405,6 +761,7 @@ final class IdleStageView: SCNView {
 
 struct Avatar3DView: UIViewRepresentable {
     let version: Int
+    var zoom: CGFloat = 1
 
     func makeCoordinator() -> Breather { Breather() }
 
@@ -431,15 +788,21 @@ struct Avatar3DView: UIViewRepresentable {
         // SCNView.delegate is weak: keep the coordinator (and through it the stage) alive for the
         // whole life of the view, not just for the representable's update call.
         context.coordinator.view = view
+        context.coordinator.zoom = Float(zoom)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        // The sheet's drag writes this every frame it moves; the camera follows it on the next
+        // render tick, so the pull-back is part of the gesture and not an animation of its own.
+        context.coordinator.zoom = Float(zoom)
+        context.coordinator.stage?.zoom = Float(zoom)
         guard context.coordinator.shownVersion != version else { return }
         context.coordinator.shownVersion = version
         if let stage = context.coordinator.stage, AvatarScene.refresh(into: stage) {
             // a new outfit on the SAME scene: only the character changes
             stage.turntable.eulerAngles.y = context.coordinator.angle
+            stage.zoom = context.coordinator.zoom
             view.scene = stage.scene
             view.pointOfView = stage.eye
             // assigning a scene is the one moment the clock can stop on its own; start it again.
@@ -449,6 +812,7 @@ struct Avatar3DView: UIViewRepresentable {
             return
         }
         let made = AvatarScene.make()
+        made?.zoom = context.coordinator.zoom
         view.scene = made?.scene
         view.pointOfView = made?.eye
         view.isPlaying = true
@@ -481,9 +845,10 @@ extension Breather {
 struct AvatarStage: View {
     @EnvironmentObject var store: Store
     var flat = false
+    var zoom: CGFloat = 1
     var body: some View {
         if store.modelVersion > 0, !flat {
-            Avatar3DView(version: store.modelVersion)
+            Avatar3DView(version: store.modelVersion, zoom: zoom)
         } else {
             AvatarPicture(image: store.avatar)
         }

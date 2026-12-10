@@ -32,6 +32,11 @@ struct AppearanceView: View {
     @State private var priceText = ""
     @State private var priceProblem = ""
     @State private var raised = false
+    // The sheet edge is a NUMBER, not a switch: 0 = the resting edge, 1 = the 92 % edge. A drag
+    // writes it straight through, so the sheet follows the finger; a release springs it to 0 or 1.
+    // `grab` remembers where the finger took hold, so a second drag does not jump.
+    @State private var edge: CGFloat = 0
+    @State private var grab: CGFloat?
     @State private var shelf = Shelf.avatars    // Customize's tab
     @State private var slotPicked: [Shelf: String] = [:]
     @State private var suggested: [String: [Item]] = [:]
@@ -41,7 +46,6 @@ struct AppearanceView: View {
     @State private var outfitName = ""
     @State private var details: Outfit?
     @State private var renaming: Outfit?
-    @GestureState private var pull: CGFloat = 0
     @FocusState private var typing: Bool
     private var hunting: Bool { searching && !customize }
     private var restTop: CGFloat { hunting ? 278 : 316 }
@@ -92,17 +96,23 @@ struct AppearanceView: View {
             // status bar), so `8 % of the screen` lands only ~8 pt below it — a 24 pt floor quietly
             // capped the sheet at 90.2 % (measured), which is not the number he asked for.
             let rise = max(min(screenH * 0.08 - geo.frame(in: .global).minY, geo.size.height * 0.32), 6)
-            let top = min(max((raised ? rise : rest) + pull, rise), rest)
+            let travel = max(rest - rise, 1)
+            // Over-dragging past either edge is damped to a fifth, the way a real sheet resists:
+            // the edge moves a little, so the gesture feels attached instead of blocked.
+            let eased = edge < 0 ? edge * 0.2 : (edge > 1 ? 1 + (edge - 1) * 0.2 : edge)
+            let top = min(max(rest - travel * eased, rise - travel * 0.2), rest + travel * 0.2)
+            // 0 at rest, 1 with the sheet at its top edge — this is what the camera answers to.
+            let grown = CGFloat(min(max(edge, 0), 1))
             // How much of the stage the resting shelf covers. The stage is `restTop + 16` tall and
             // the shelf's edge lands at `rest` in container coordinates, so everything below
             // `restTop + 16 - rest` is behind sheet: the 3D view used to run under it and the
             // character's shoes were drawn behind the handle strip, which reads as "floating".
             // Reserve it (capped so the view never shrinks below 150 pt) and the whole body stays
             // in the open, the way the original's does.
-            let covered = min(max(restTop + 16 - rest, 0), 110)
+            let covered = min(max(restTop + 16 - top, 0), 110)
             ZStack(alignment: .top) {
-                stage(covered: covered).frame(width: geo.size.width)
-                sheet.frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
+                stage(covered: covered, grown: grown).frame(width: geo.size.width)
+                sheet(travel: travel).frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
                 if hunting && composing { searchPage.frame(width: geo.size.width).zIndex(5) }
             }
             // The stack must own the WHOLE screen, not just its tallest child. The sheet is offset
@@ -136,15 +146,20 @@ struct AppearanceView: View {
         // and comes back the moment the sheet drops or the search page opens.
         .onChange(of: hunting) { _, _ in hideBar(hunting || raised) }
         .onChange(of: raised) { _, _ in hideBar(hunting || raised) }
+        .onAppear { edge = raised ? 1 : 0 }
     }
 
-    private func stage(covered: CGFloat) -> some View {
+    private func stage(covered: CGFloat, grown: CGFloat) -> some View {
         ZStack(alignment: .top) {
             studio.ignoresSafeArea(edges: .top)
             BackdropPicture().ignoresSafeArea(edges: .top)
             // `covered` is the band the resting shelf sits over: the character is framed inside
             // what is actually visible instead of having its feet drawn behind the handle strip.
-            AvatarStage().padding(.top, 50).padding(.bottom, 22 + covered)
+            // The camera pulls back as the sheet rises (`grown` 0…1), so the character the owner
+            // is looking at stays whole while the list takes the screen. It is the same gesture
+            // that moves the edge — no second control, no timing curve of its own.
+            AvatarStage(zoom: 1 + 0.30 * grown).padding(.top, 50).padding(.bottom, 22 + covered)
+                .scaleEffect(1 + 0.10 * grown, anchor: .bottom)
             topControls
             if store.drawing || !store.drawNote.isEmpty { drawingStatus }
             HStack(spacing: 22) {
@@ -358,7 +373,7 @@ struct AppearanceView: View {
         topics = []
         composing = false
         typing = false
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { raised = true }      // results fill the screen, like the real one
+        settle(true)                                                        // results fill the screen, like the real one
         Task { await load() }
     }
 
@@ -383,28 +398,22 @@ struct AppearanceView: View {
         .accessibilityIdentifier("tab-\(title)")
     }
 
-    private var sheet: some View {
+    private func sheet(travel: CGFloat) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                // The grab handle and the raise/lower control are the same tap target, but it is a
-                // Button now and it says which way it goes: the owner asked for a button, and a
-                // bare 4 pt capsule is not one — nothing on it says it can be pressed.
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { raised.toggle() }
-                } label: {
-                    HStack(spacing: 7) {
-                        Capsule().fill(Color(red: 0.28, green: 0.29, blue: 0.33)).frame(width: 40, height: 4)
-                        Image(systemName: raised ? "chevron.down" : "chevron.up")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.faint.opacity(0.9))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 22)
-                    .contentShape(Rectangle())
+                // The grab bar. No chevron, no Button: the original's sheet is moved by the finger
+                // and by nothing else, so this is a handle you pull (`sheetDrag` below) and not a
+                // control you press. It stays one big target: the whole strip is the bar.
+                HStack(spacing: 0) {
+                    Capsule().fill(Color(red: 0.28, green: 0.29, blue: 0.33)).frame(width: 40, height: 4)
                 }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+                .accessibilityElement()
                 .accessibilityIdentifier("sheetHandle")
-                .accessibilityLabel(raised ? "Lower the list" : "Raise the list")
+                .accessibilityLabel("The list. Drag it up or down.")
+                .accessibilityAddTraits(.allowsDirectInteraction)
                 .padding(.top, 8).padding(.bottom, customize ? 8 : 16)
                 if customize { shelfTabs } else { categoryTabs; subTabs }
                 if hunting && !query.isEmpty && !topics.isEmpty { refineChips }
@@ -413,7 +422,7 @@ struct AppearanceView: View {
             // grid can never slide under the segment/category row while the sheet is dragged.
             .background(Color.bg)
             .zIndex(1)
-            .simultaneousGesture(sheetDrag)
+            .simultaneousGesture(sheetDrag(travel))
             ScrollView {
                 if customize { inventory } else { marketplace }
             }
@@ -424,18 +433,42 @@ struct AppearanceView: View {
         .background(Color.bg, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
     }
 
-    private var sheetDrag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($pull) { g, pull, _ in
-                pull = abs(g.translation.height) > abs(g.translation.width) ? g.translation.height : 0
+    /// The whole edge is one gesture: the finger moves the sheet (it follows, damped past either
+    /// end), and the finger's own momentum decides where it settles.
+    ///
+    /// There is no tap target and no chevron on the handle any more. A button that jumps 92 % is not
+    /// what the original does — in the original the list is pulled, and the avatar's camera answers
+    /// to the same pull. `grab` records where the finger took hold so a drag that starts on a moving
+    /// edge never jumps back to zero.
+    private func sheetDrag(_ travel: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { g in
+                guard abs(g.translation.height) > abs(g.translation.width) else { return }
+                if grab == nil { grab = edge }
+                let from = grab ?? edge
+                var quiet = Transaction()
+                quiet.animation = nil
+                withTransaction(quiet) { edge = from - g.translation.height / max(travel, 1) }
             }
             .onEnded { g in
-                guard abs(g.translation.height) > abs(g.translation.width) else { return }
-                let goingUp = g.predictedEndTranslation.height < -60, goingDown = g.predictedEndTranslation.height > 60
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
-                    raised = goingUp ? true : goingDown ? false : raised
-                }
+                guard abs(g.translation.height) > abs(g.translation.width) else { grab = nil; return }
+                // A flick decides on its own; a slow drag has to be past half way. Same rule as a
+                // system sheet, and the same rule the original's list uses.
+                let ahead = g.predictedEndTranslation.height - g.translation.height
+                let target: Bool
+                if ahead < -90 { target = true }
+                else if ahead > 90 { target = false }
+                else { target = edge > 0.5 }
+                grab = nil
+                settle(target)
             }
+    }
+
+    /// Move the edge to its resting or its 92 % end, and tell the tab bar which one it is.
+    private func settle(_ up: Bool) {
+        grab = nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { edge = up ? 1 : 0 }
+        if raised != up { raised = up }
     }
 
     private func underlined(_ title: String, on: Bool) -> some View {
@@ -606,7 +639,7 @@ struct AppearanceView: View {
             if trying || store.profile.owns(item) != nil { open(.item(item)) } else {
                 store.tryOn(item)
                 typing = false
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { raised = false }      // down, so the avatar wearing it shows
+                settle(false)                                                   // down, so the avatar wearing it shows
             }
         } label: {
             tile(item, showCreator: true)
