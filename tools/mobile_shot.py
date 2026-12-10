@@ -83,6 +83,9 @@ def hide_upsell_js():
 
 # Every visible element whose text is one of the app-store prompts, plus cookie banners and
 # the footer. Runs identically before and after the injection so the numbers are comparable.
+# The `cookie` counter matches any element whose text carries the word, so a game called
+# "My Cookie Factory" (a real tile in the home feed) counts as four or five hits — read the
+# class names before calling a non-zero count a banner that leaked.
 BANNER_PROBE = """
 (function(){
   function visible(e){ return e.offsetParent !== null && e.getBoundingClientRect().height > 0; }
@@ -150,7 +153,13 @@ def main():
     ap.add_argument("route")
     ap.add_argument("--inject", action="store_true")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--wait", type=float, default=8)
+    ap.add_argument("--wait", type=float, default=8,
+                    help="seconds from navigation to measurement. Through this proxy the feed "
+                         "needs 12-22 s (the page pulls ~250 resources); at the 8 s default an "
+                         "unmounted shell reads as a 'blank page' that is not blank on a phone")
+    ap.add_argument("--settle", type=float, default=2.2,
+                    help="seconds to wait after the injection before measuring; raise it to "
+                         "watch a delayed behaviour instead of the 2.2 s snapshot")
     ap.add_argument("--width", type=int, default=390)
     ap.add_argument("--height", type=int, default=844)
     ap.add_argument("--dark", action="store_true")
@@ -229,7 +238,7 @@ def main():
                 # its own. Running both used to mask a script that missed a banner.
                 injected = c.eval(INJECT)
                 c.eval(hide_upsell_js())
-            time.sleep(2.2)
+            time.sleep(args.settle)
 
         if args.css:
             # Experiment hook: try a CSS change on the page before it goes into the app.
