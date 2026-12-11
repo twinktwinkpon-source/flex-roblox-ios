@@ -41,7 +41,10 @@ struct AppearanceView: View {
     // scrolled the finger belongs to the list, not to the sheet.
     @State private var lift: CGFloat = 0
     @State private var grabLift: CGFloat?
-    @State private var maxLiftNow: CGFloat = 300           // the distance to the 92 % edge, in points
+    /// Whether the finger took hold while the list was at its top. Decided once per gesture: the
+    /// list scrolls under a pull, so asking `scrollY` on every change answers "no" too early.
+    @State private var pullAtTop = true
+    @State private var maxLiftNow: CGFloat = 300           // the distance to the sheet's top edge, in points
     @State private var scrollY: CGFloat = 0
     @State private var shown = 9                          // how many shop rows are built so far
     @State private var animationChoices: [Item] = []
@@ -482,9 +485,6 @@ struct AppearanceView: View {
             .coordinateSpace(name: "sheetspace")
             .onPreferenceChange(SheetScrollTop.self) { scrollY = $0 }
             .simultaneousGesture(sheetDrag(maxLift, fromList: true), including: (lift > 1 || scrollY > -1) ? .all : .none)
-            // While the edge is travelling, the finger belongs to the sheet: letting the list scroll
-            // at the same time is what made a pull on the grid feel like it fought the sheet.
-            .scrollDisabled(lift > 0.5 && lift < maxLift - 1)
             .frame(maxHeight: .infinity, alignment: .top)
             .refreshable { if !customize { await load() } }
             if let t = store.trial, !customize { trialBar(t) }
@@ -531,12 +531,19 @@ struct AppearanceView: View {
                 // (before, every upward drag was handed to the scroll, so "до конца отпустить"
                 // never happened for a finger on the grid), and dragging down with the sheet up and
                 // the list already at its top puts it back.
+                if grabLift == nil {
+                    grabLift = lift
+                    pullAtTop = scrollY > -30
+                }
                 if fromList {
-                    if scrollY < -0.5 { return }                 // the list is scrolled: it takes the drag
+                    // "At the top" is decided when the finger lands, not on every change: the list
+                    // starts scrolling under a pull and `scrollY` goes negative within two points,
+                    // which used to freeze the sheet a few points in (measured: 24 pt of a 240 pt
+                    // pull). -30 is the bounce, anything past it is a list the finger is scrolling.
+                    guard pullAtTop else { return }
                     if dy < 0, lift >= maxLift - 0.5 { return }  // at the top edge: the list scrolls
                     if dy > 0, lift <= 0.5 { return }            // at rest, nothing to lower
                 }
-                if grabLift == nil { grabLift = lift }
                 var next = (grabLift ?? lift) - dy
                 if next < 0 { next *= 0.24 }
                 else if next > maxLift { next = maxLift + (next - maxLift) * 0.24 }
@@ -1198,7 +1205,7 @@ struct AppearanceView: View {
     private func chooseAnimation(_ item: Item) {
         Task {
             if item.bundle { await store.play(animationBundle: item.id, named: item.name) }
-            else { await store.play(animation: item.id, named: item.name) }
+            else { await store.play(animation: item.id, named: item.name, picked: true) }
         }
     }
 

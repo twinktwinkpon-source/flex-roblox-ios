@@ -190,7 +190,7 @@ final class SalBloxShots: XCTestCase {
                 sleep(2)
                 let lifted = restLow - handle.frame.minY
                 note(String(format: "list pull: the sheet rose %.0f pt from a drag on the items", Double(lifted)))
-                if lifted < 120 {
+                if lifted < 150 {
                     problems.append(String(format: "dragging the items up lifted the sheet only %.0f pt — the grid still owns every upward drag", Double(lifted)))
                 }
                 shot("05b list pull")
