@@ -124,6 +124,13 @@ struct AppearanceView: View {
             // screen edge, which is all it was ever for (a wide sheet must not paint past the bezel).
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .clipped()
+            // The numbers the raised edge is made of, once: the owner's "92 % of the screen" is a
+            // claim about these four values, and a report can only check it if they are written down.
+            .onAppear {
+                Probe.say("sheet: container y=\(Int(geo.frame(in: .global).minY)) h=\(Int(geo.size.height))" +
+                          " rest=\(Int(rest)) rise=\(Int(rise)) maxLift=\(Int(maxLift)) screen=\(Int(screenH))" +
+                          " top=\(Int(top))")
+            }
         }
         // A keyboard must not eat the shop: without this the safe area shrinks with the keys and
         // the sheet loses the room its top edge is measured against (the same 43.7 pt strip).
@@ -445,8 +452,23 @@ struct AppearanceView: View {
         .background(Color.bg, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
         // The travel to the 92 % edge is measured in the parent's GeometryReader; the two places that
         // settle the sheet without a finger on it (a search, a try-on) get it from here.
-        .onAppear { maxLiftNow = maxLift }
-        .onChange(of: maxLift) { _, now in maxLiftNow = now }
+        //
+        // It is NOT a constant, and treating it as one is why the raised sheet stopped at 89.7 %: the
+        // tab bar steps aside for a raised sheet (`hideBar`), the container grows by the bar's height,
+        // the resting edge `rest` moves down with it, and `lift` — already settled — no longer reaches
+        // the new edge. So when the travel changes while the sheet is up, the sheet follows it, and
+        // the raised edge stays on the same line of the screen it started on.
+        .onAppear {
+            maxLiftNow = maxLift
+            Probe.say("sheet: travel to the 92 % edge \(Int(maxLift)) pt")
+        }
+        .onChange(of: maxLift) { _, now in
+            maxLiftNow = now
+            if raised {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { lift = now }
+                Probe.say("sheet: the edge moved under a raised sheet — lift \(Int(now))")
+            }
+        }
     }
 
     /// The whole edge is one gesture: the finger moves the sheet (it follows, damped past either
@@ -484,15 +506,23 @@ struct AppearanceView: View {
                 if ahead < -90 { target = true }
                 else if ahead > 90 { target = false }
                 else { target = lift > maxLift / 2 }
-                settle(target)
+                settle(target, to: maxLift)
             }
     }
 
     /// Move the edge to its resting or its 92 % end, and tell the tab bar which one it is.
-    private func settle(_ up: Bool) {
+    ///
+    /// `to` is the travel the gesture itself was built with: the gesture is rebuilt on every layout
+    /// pass, so the number it hands back is the current one, while `maxLiftNow` is only as fresh as
+    /// the last `onChange`. A raised sheet that stops ~12 pt short of the line the owner asked for is
+    /// exactly what using the stale one looked like.
+    private func settle(_ up: Bool, to target: CGFloat? = nil) {
         grabLift = nil
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { lift = up ? maxLiftNow : 0 }
+        let aim = up ? (target ?? maxLiftNow) : 0
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { lift = aim }
         if raised != up { raised = up }
+        Probe.say("sheet: settle \(up ? "up" : "down") to lift \(Int(aim))" +
+                  (target.map { " (the gesture's \(Int($0)), held \(Int(maxLiftNow)))" } ?? " (held)"))
     }
 
     private func underlined(_ title: String, on: Bool) -> some View {
@@ -535,6 +565,7 @@ struct AppearanceView: View {
                 }
             }
         }
+        .accessibilityIdentifier("shelfTabs")
     }
 
     private var categoryTabs: some View {
@@ -668,7 +699,7 @@ struct AppearanceView: View {
     private func catalogTile(_ item: Item) -> some View {
         let trying = store.trial?.key == item.key
         return Button {
-            if trying || store.profile.owns(item) != nil { open(.item(item)) } else {
+            if trying || store.owns(item) != nil { open(.item(item)) } else {
                 store.tryOn(item)
                 typing = false
                 settle(false)                                                   // down, so the avatar wearing it shows
@@ -724,7 +755,12 @@ struct AppearanceView: View {
     }
 
     private var inventory: some View {
-        let mine = store.profile.items.filter { Shelf.of($0) == shelf }
+        // A body package is filed under Avatars by `Shelf.of` (it is a whole body, not a shirt), but
+        // the part slots are exactly where the owner goes looking for it: Korblox has to be pickable
+        // from Torso, both arms and both legs, not only where its umbrella type happened to land.
+        let mine = store.profile.items.filter { item in
+            Shelf.of(item) == shelf || shelf.slots.contains { $0.holds(item) }
+        }
         return VStack(alignment: .leading, spacing: 0) {
             if shelf == .avatars {
                 outfits.padding(.top, 11)
@@ -757,7 +793,7 @@ struct AppearanceView: View {
                 } else {
                     owned(here).padding(.top, 20)
                 }
-                suggestions(slot.taxonomy)
+                slotSuggestions(slot)
             } else {                                // Backgrounds: no slots
                 if mine.isEmpty {
                     Text("No Backgrounds").font(.builder(16, .medium)).frame(maxWidth: .infinity).padding(.top, 30)
@@ -826,6 +862,7 @@ struct AppearanceView: View {
                 }
             }
         }
+        .accessibilityIdentifier("slotRow")
         .padding(.leading, -15).padding(.trailing, -14).contentMargins(.leading, 15).contentMargins(.trailing, 14)
     }
 
@@ -851,7 +888,7 @@ struct AppearanceView: View {
                 }
                 .accessibilityLabel("More backgrounds")
                 ForEach(plusOnes) { bg in
-                    let worn = store.profile.owns(bg)?.wearing ?? false
+                    let worn = store.isWorn(bg)
                     Button { if member { store.wear(bg, !worn) } else { open(.robux) } } label: {
                         RoundedRectangle(cornerRadius: 8).fill(Color.tile).frame(width: 91, height: 91)
                             .overlay { RemoteImage(url: bg.thumb, fill: true) }
@@ -891,6 +928,46 @@ struct AppearanceView: View {
         .padding(.top, 4)
     }
 
+    /// The shelf under a part slot: the part's own catalog, plus every body package that carries it.
+    ///
+    /// "Korblox — only the legs" was the slot filter, not the catalog. A package is what Korblox is,
+    /// and a package names the parts it replaces (27 Torso, 28/29 arms, 30/31 legs), so this asks for
+    /// the part's own taxonomy AND for the body packages, keeps everything the slot can actually
+    /// hold, and shows it here: Left Leg offers Korblox's leg, and so does Torso.
+    @ViewBuilder
+    private func slotSuggestions(_ slot: Slot) -> some View {
+        let key = "slot:\(slot.shelf.rawValue)/\(slot.name)"
+        if slot.taxonomy.isEmpty {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                if let items = suggested[key], !items.isEmpty {
+                    Text("You May Also Like").font(.builder(20, .bold)).frame(height: 24).padding(.top, 34).padding(.bottom, 12)
+                    LazyVGrid(columns: grid, spacing: 20) { ForEach(items.prefix(12)) { catalogTile($0) } }
+                }
+            }
+            .task(id: key) {
+                guard suggested[key] == nil else { return }
+                let began = Date()
+                var found: [Item] = []
+                if let page = try? await Roblox.search("", category: slot.taxonomy) {
+                    found += page.items.filter { slot.holds($0) }
+                }
+                if slot.shelf == .body, slot.name != "Full Body" {
+                    if let page = try? await Roblox.search("", category: Slot.bodyPackages) {
+                        found += page.items.filter { $0.bundle && slot.holds($0) }
+                    }
+                }
+                var seen = Set<String>()
+                let kept = found.filter { seen.insert($0.key).inserted }
+                suggested[key] = kept
+                let packages = kept.filter(\.bundle).count
+                Probe.say("slot: \(slot.name) — \(kept.count) pickable, \(packages) of them body packages" +
+                          " (\(found.count) rows came back in \(Probe.ms(began)))")
+            }
+        }
+    }
+
     @ViewBuilder
     private func suggestions(_ taxonomy: String) -> some View {
         if !taxonomy.isEmpty { suggestionList(taxonomy) }
@@ -924,7 +1001,7 @@ struct AppearanceView: View {
                     VStack(alignment: .leading, spacing: 9) {
                         RoundedRectangle(cornerRadius: 8).fill(Color.tile).frame(width: 91, height: 91)
                             .overlay {
-                                if let picture = UIImage(contentsOfFile: Store.outfitPicture(o.id).path) {
+                                if let picture = OutfitPictures.image(o.id) {
                                     Image(uiImage: picture).resizable().scaledToFit().padding(6)
                                 }
                             }
@@ -986,6 +1063,34 @@ struct AppearanceView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("animationNow")
 
+            // What the copied skin brought with it: an outfit definition carries its animations
+            // (`Idle`, `Run`, …) and the service reads them out of it. Listing them here is what makes
+            // "copy this avatar" copy its stance too — one tap, any of them.
+            if !store.lookAnimations.isEmpty {
+                Text("From this look").font(.builder(20, .bold)).frame(height: 24).padding(.top, 22)
+                Text("The skin you copied brought these with it.")
+                    .font(.builder(12.5)).foregroundStyle(Color.faint).padding(.top, 2)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(store.lookAnimations.keys.sorted(), id: \.self) { name in
+                            let id = store.lookAnimations[name] ?? 0
+                            let on = store.profile.animation == id
+                            Button {
+                                Task { await store.play(animation: id, named: name) }
+                            } label: {
+                                Text(name).font(.builder(13.5)).lineLimit(1)
+                                    .padding(.horizontal, 11).frame(height: 28)
+                                    .foregroundStyle(on ? Color.bg : Color.faint)
+                                    .background(on ? Color.ink : Color.tile, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .accessibilityIdentifier("lookAnimation-\(name)")
+                            .accessibilityLabel(on ? "\(name), playing" : name)
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+
             Text("Animation packages").font(.builder(20, .bold)).frame(height: 24).padding(.top, 22)
             if animationChoices.isEmpty {
                 ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 18)
@@ -1027,7 +1132,7 @@ struct AppearanceView: View {
     }
 
     private func tile(_ item: Item, showCreator: Bool) -> some View {
-        let worn = store.profile.owns(item)?.wearing ?? false
+        let worn = store.isWorn(item)
         return ItemCard(item: item, showCreator: showCreator)
             .overlay(alignment: .topTrailing) {
                 if worn {

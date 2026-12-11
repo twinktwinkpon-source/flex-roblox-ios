@@ -105,8 +105,10 @@ public enum Parse {
                 let lowestPrice: Int?; let lowestResalePrice: Int?; let unitsAvailableForConsumption: Int?
                 let itemRestrictions: [String]?; let creatorHasVerifiedBadge: Bool?; let assetType: Int?
                 let bundleType: Int?
+                let bundledItems: [Bundled]?
                 let thumb: String?     // the service resolves the art, so a phone needs no second call
             }
+            struct Bundled: Decodable { let assetType: Int? }
             let data: [Lenient<I>]
         }
         guard let r = try? JSONDecoder().decode(R.self, from: data) else { return [] }
@@ -116,7 +118,7 @@ public enum Parse {
             return Item(id: i.id, bundle: i.itemType == "Bundle", name: i.name, creator: i.creatorName ?? "Roblox",
                         price: soldOut ? i.lowestResalePrice : (i.price ?? i.lowestPrice), thumb: i.thumb,
                         creatorVerified: i.creatorHasVerifiedBadge, limited: collectible ? true : nil, kind: i.assetType,
-                        bundleType: i.bundleType)
+                        bundleType: i.bundleType, parts: i.bundledItems?.compactMap(\.assetType))
         }
     }
 

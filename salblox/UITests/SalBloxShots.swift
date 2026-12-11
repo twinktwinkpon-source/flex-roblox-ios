@@ -96,7 +96,7 @@ final class SalBloxShots: XCTestCase {
         //    The simulator draws in software and answers an accessibility snapshot slowly while ~40
         //    tiles are still pulling their art through the service, so this waits generously: a
         //    query that runs out of time is a slow renderer, not a broken shelf.
-        sleep(3)
+        sleep(8)
         let tile = app.buttons["catalogItem"].firstMatch
         if tile.waitForExistence(timeout: 180) {
             sleep(2)
@@ -187,13 +187,50 @@ final class SalBloxShots: XCTestCase {
                 if !missing.isEmpty {
                     problems.append("the Body shelf has no slot for \(missing.joined(separator: ", "))")
                 }
+
+                // 4b. The part's own shelf. A leg slot has to offer the leg assets AND the body
+                //     packages that carry one — Korblox is a package, and the old screen filed it
+                //     where the umbrella type happened to land. An empty "No Left Legs" is the bug.
+                let leftLeg = app.buttons["slot-Left Leg"]
+                if leftLeg.exists {
+                    // The slot strip scrolls too: Left Leg sits past the right edge of the screen.
+                    var walks = 0
+                    while !leftLeg.isHittable, walks < 4 {
+                        app.scrollViews["slotRow"].swipeLeft()
+                        sleep(1)
+                        walks += 1
+                    }
+                    leftLeg.tap(); sleep(2)
+                    let offered = app.buttons.matching(identifier: "catalogItem").firstMatch
+                    let empty = any("slotEmpty")
+                    if offered.waitForExistence(timeout: 45) {
+                        let n = app.buttons.matching(identifier: "catalogItem").count
+                        note("left leg: \(n) items offered")
+                        shot("06b left leg")
+                    } else if empty.exists {
+                        problems.append("the Left Leg slot offers nothing: neither a leg asset nor a body package is pickable there")
+                    } else {
+                        problems.append("the Left Leg slot never loaded its shelf")
+                    }
+                } else {
+                    problems.append("the Body shelf has no Left Leg slot")
+                }
             } else {
                 problems.append("the Body shelf never appeared (no shelf-Body button)")
             }
 
-            // 5. Animations: the shelf has to say what is playing and offer packages to put on.
+            // 5. Animations: the shelf has to say what is playing, offer packages to put on, and
+            //    actually change the stance when one is picked.
             let animations = app.buttons["shelf-Animations"]
             if animations.waitForExistence(timeout: 25) {
+                // The shelf strip is a horizontal scroller: the last tab is past the right edge of
+                // the screen and tapping it there raises "Activation point invalid".
+                var tries = 0
+                while !animations.isHittable, tries < 3 {
+                    app.scrollViews["shelfTabs"].swipeLeft()
+                    sleep(1)
+                    tries += 1
+                }
                 animations.tap()
                 // The packages come from /search on the service, so they are a round trip away: wait
                 // for the first one instead of trusting a fixed sleep on a software renderer.
@@ -206,6 +243,31 @@ final class SalBloxShots: XCTestCase {
                 note("animations: playing line=\(now.exists) packages=\(choices.count)")
                 if !now.exists { problems.append("the Animations shelf shows no playing line") }
                 if choices.count == 0 { problems.append("the Animations shelf listed no animation packages") }
+
+                if choices.count > 0 {
+                    let before = now.label
+                    var pick: XCUIElement?
+                    for i in 0..<min(choices.count, 6) {
+                        let c = choices.element(boundBy: i)
+                        if !c.label.hasSuffix(", playing") { pick = c; break }
+                    }
+                    if let pick {
+                        note("animations: picking \(pick.label)")
+                        pick.tap()
+                        // one /anim round trip: the service reads the clip, the app plays it
+                        var changed = false
+                        for _ in 0..<25 {
+                            sleep(1)
+                            if any("animationNow").label != before { changed = true; break }
+                        }
+                        let after = any("animationNow").label
+                        note("animations: playing line \(changed ? "changed" : "UNCHANGED") — \"\(after)\"")
+                        shot("08 animation applied")
+                        if !changed { problems.append("picking an animation package did not change what the character plays") }
+                    } else {
+                        note("animations: every listed package is already playing")
+                    }
+                }
             } else {
                 problems.append("no Animations shelf tab")
             }

@@ -15,6 +15,15 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
     /// Roblox's bundle type for a bundle row: 1 = an avatar/body package, 2 = an animation package.
     /// It is what tells a Korblox leg bundle from a walk animation in the same list.
     public var bundleType: Int?
+    /// The asset types inside a bundle (`bundledItems[].assetType`), which is what makes a body
+    /// package routable to the part it actually contains: Korblox Deathspeaker carries 27/28/29/30/31,
+    /// while a one-part package carries exactly one of them. Optional so an old cached row still decodes.
+    public var parts: [Int]?
+
+    /// The part asset types this row carries, bundle or not.
+    public var partTypes: [Int] { parts ?? (kind.map { [$0] } ?? []) }
+
+    public static let bodyPartTypes: Set<Int> = [17, 27, 28, 29, 30, 31, 76, 77, 78, 79]
 
     public static let background = 92
     public var isBackground: Bool { kind == Item.background }
@@ -22,10 +31,10 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
 
     public init(id: Int64, bundle: Bool = false, name: String, creator: String = "Roblox", price: Int?,
                 thumb: String? = nil, wearing: Bool = false, creatorVerified: Bool? = nil, limited: Bool? = nil,
-                kind: Int? = nil, bundleType: Int? = nil) {
+                kind: Int? = nil, bundleType: Int? = nil, parts: [Int]? = nil) {
         self.id = id; self.bundle = bundle; self.name = name; self.creator = creator
         self.price = price; self.thumb = thumb; self.wearing = wearing; self.creatorVerified = creatorVerified
-        self.limited = limited; self.kind = kind; self.bundleType = bundleType
+        self.limited = limited; self.kind = kind; self.bundleType = bundleType; self.parts = parts
     }
 
     public func same(_ other: Item) -> Bool { id == other.id && bundle == other.bundle }
@@ -74,17 +83,36 @@ public struct Slot: Hashable, Sendable {
     }
 
     public func holds(_ item: Item) -> Bool {
-        if item.bundle { return takesBundles && !item.isBackground }
+        if item.bundle {
+            if item.isBackground { return false }
+            // A body package belongs to Full Body, and to every part slot its own contents name:
+            // Korblox Deathspeaker carries 27/28/29/30/31, so it is pickable from Torso, both arms,
+            // both legs and the head, not only from the legs. A one-part package (30 alone) lands
+            // in the leg slot and nowhere else.
+            if takesBundles { return item.bundleType == nil || item.bundleType == 1 }
+            guard item.bundleType == 1, !kinds.isEmpty else { return false }
+            return !kinds.isDisjoint(with: item.partTypes)
+        }
         guard let kind = item.kind else { return shelf == .accessories && name == "Other" }
         return kinds.contains(kind)
     }
+
+    /// The R15 part this slot is about, when it is about one.
+    public var partKinds: Set<Int> { shelf == .body && kinds.count == 1 ? kinds : [] }
 
     /// The single asset type this slot is about, when it is about one: that is what the shelf uses
     /// to say "Left Leg" instead of the umbrella "Body".
     public var exactKind: Int? { kinds.count == 1 ? kinds.first : nil }
 
+    /// The catalog taxonomy of body PACKAGES. A part slot asks for it as well as for its own part
+    /// taxonomy, because a package is what carries a named body: Korblox's torso and legs live in
+    /// bundle `Korblox Mage`, and only the packages listing them can put them in the right slot.
+    public static let bodyPackages = "kfHzJwaNYM8s2CWRqYUhRa"
+
     public static let all: [Slot] = [
-        Slot(name: "Full Body", shelf: .body, kinds: [27, 28, 29, 30, 31], taxonomy: "kfHzJwaNYM8s2CWRqYUhRa", takesBundles: true),
+        // Full Body is the body PACKAGES slot (bundles); a single part is routed to its own part
+        // slot by the asset types the package carries, never swallowed here.
+        Slot(name: "Full Body", shelf: .body, kinds: [], taxonomy: "kfHzJwaNYM8s2CWRqYUhRa", takesBundles: true),
         Slot(name: "Head", shelf: .body, kinds: [17, 79, 18, 76, 77, 78], taxonomy: "s5NLP7BS9PRLKvUVca4XKg"),
         Slot(name: "Hair", shelf: .body, kinds: [41], taxonomy: "d6a7M7r9MMrpf7z7VxW9ZS"),
         // One slot per R15 part: choosing "Left Leg" shows the leg assets themselves (Korblox's own

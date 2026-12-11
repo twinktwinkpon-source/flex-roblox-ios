@@ -230,6 +230,35 @@ struct AvatarModel: @unchecked Sendable {
 ///   * `Locomotion_Rthro_Idle` (the idle of the official "Rthro Animation Package", bundle 356) —
 ///     a KeyframeSequence: 241 keyframes of 10 s, a `Pose` per bone, each with a CFrame.
 /// Nothing in the file is invented here; the poses are the ones Roblox ships.
+///
+/// The R15 names below are the only ones this app drives. The exporter writes Roblox's part names
+/// verbatim, but a rig out of a different bundle can say `Torso`, `LeftLeg`, `LeftArm` or
+/// `Left Upper Arm`. Mapping every spelling onto the canonical name before anything is bound is what
+/// stops a track from silently animating nothing — a missed name is not an error anywhere, it just
+/// never moves — and checking it is the first thing the owner asked for when the figure swung.
+enum R15 {
+    static let bones = ["HumanoidRootPart", "LowerTorso", "UpperTorso", "Head",
+                        "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
+                        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"]
+
+    static let aliases: [String: String] = [
+        "Torso": "UpperTorso", "Root": "HumanoidRootPart", "RootPart": "HumanoidRootPart",
+        "LeftLeg": "LeftUpperLeg", "RightLeg": "RightUpperLeg",
+        "LeftArm": "LeftUpperArm", "RightArm": "RightUpperArm",
+        "LeftKnee": "LeftLowerLeg", "RightKnee": "RightLowerLeg",
+        "LeftElbow": "LeftLowerArm", "RightElbow": "RightLowerArm",
+    ]
+
+    static func canonical(_ raw: String) -> String {
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        if bones.contains(name) { return name }
+        if let alias = aliases[name] { return alias }
+        let squashed = name.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "_", with: "").lowercased()
+        return bones.first { $0.lowercased() == squashed } ?? name
+    }
+}
+
 enum AvatarRig {
     struct Bone: Decodable {
         let name: String
@@ -256,9 +285,29 @@ enum AvatarRig {
             Probe.say("rig: no AvatarRig.json in the bundle — the avatar falls back to node motion")
             return nil
         }
-        let keys = clip.bones.map { $0.keys.count }.max() ?? 0
-        Probe.say("rig: \(file.rig.count) bones, clip \"\(clip.name)\" \(clip.duration)s loop=\(clip.loop), up to \(keys) keys per bone (decoded in \(Probe.ms(began)))")
-        return file
+        // Every bone and every track name goes through the R15 table once, here, so the binder, the
+        // pivots and the keyframes all speak the same names.
+        var renamed = 0
+        let rig = file.rig.map { bone -> Bone in
+            let canonical = R15.canonical(bone.name)
+            if canonical != bone.name { renamed += 1 }
+            return Bone(name: canonical, parent: bone.parent.map(R15.canonical),
+                        center: bone.center, size: bone.size, hasPart: bone.hasPart)
+        }
+        let unknown = Set(rig.map(\.name).filter { !R15.bones.contains($0) })
+        let clips = file.clips.map { clip -> Clip in
+            Clip(name: clip.name, duration: clip.duration, loop: clip.loop,
+                 bones: clip.bones.map { Track(name: R15.canonical($0.name), parent: $0.parent.map(R15.canonical), keys: $0.keys) })
+        }
+        let first = clips[0]
+        let missing = R15.bones.filter { name in !first.bones.contains { $0.name == name } }
+        let keys = first.bones.map { $0.keys.count }.max() ?? 0
+        let unknownList = unknown.sorted().joined(separator: ",")
+        let missingList = missing.joined(separator: ",")
+        let alien = unknownList.isEmpty ? "" : ", unknown \(unknownList)"
+        let holes = missingList.isEmpty ? "" : " (missing \(missingList))"
+        Probe.say("rig: \(rig.count) bones (\(R15.bones.count - unknown.count)/\(R15.bones.count) R15 names\(alien), \(renamed) aliased), clip \"\(first.name)\" \(first.duration)s loop=\(first.loop), \(first.bones.count) tracks\(holes), up to \(keys) keys per bone (decoded in \(Probe.ms(began)))")
+        return Rig(rig: rig, clips: clips)
     }
 }
 
@@ -375,8 +424,12 @@ struct BoneTrack {
     let baseMove: SIMD3<Float>
     let baseTurn: simd_quatf
     let gain: Float
+    /// How much of the clip this bone is allowed to show. The stance (the idle this build ships) is
+    /// 0.1–0.3 of the pose — a breath, not a dance; an animation the owner picked is 1.
+    let weight: Float
+    let name: String
 
-    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>, gain: Float) {
+    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>, gain: Float, weight: Float = 1) {
         var t: [Float] = [], m: [SIMD3<Float>] = [], q: [simd_quatf] = []
         for key in track.keys where key.count >= 8 {
             t.append(key[0])
@@ -384,6 +437,7 @@ struct BoneTrack {
             q.append(simd_quatf(ix: key[4], iy: key[5], iz: key[6], r: key[7]))
         }
         guard t.count >= 2 else { return nil }
+        self.name = track.name
         self.rest = rest
         self.gain = gain > 0 ? gain : 1
         self.times = t
@@ -391,13 +445,31 @@ struct BoneTrack {
         self.turn = q
         self.baseMove = m[0]
         self.baseTurn = q[0]
+        self.weight = min(max(weight, 0), 1)
     }
 
     /// Linear on the way, slerp on the turn — the same thing Roblox's own player does between keys —
-    /// then the delta from the clip's first key, expressed in the bone's own space.
+    /// then the delta from the clip's first key, expressed **in the bone's own local space**.
+    ///
+    /// Two rules are enforced here rather than in the caller:
+    ///   * the delta rotation is applied to the bone node's own orientation (`node.simdOrientation`,
+    ///     local to the parent bone), never to the parent's — that is what "rotate in bone space"
+    ///     means, and applying an absolute pose instead is what swung the old figure sideways;
+    ///   * sideways translation is weighted down with the pose: a stance stands where it stands, so
+    ///     the breath can lift the chest without sliding the character across the floor, while a
+    ///     clip the owner picked keeps its own steps.
     func sample(_ now: Float) -> (SIMD3<Float>, simd_quatf) {
         let (place, turn) = raw(now)
-        return (rest + (place - baseMove) * gain, simd_mul(baseTurn.inverse, turn))
+        var delta = (place - baseMove) * gain
+        // Sideways and forward translation is scaled by the same weight as the rotation: a stance
+        // stands where it stands (0 → not a single stud of slide), while a clip the owner picked is
+        // shown in full (1 → untouched) so its steps still land where the animation puts them.
+        delta.x *= weight
+        delta.z *= weight
+        let change = simd_mul(baseTurn.inverse, turn)
+        let turned = weight >= 0.999 ? change
+            : simd_slerp(simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), change, weight)
+        return (rest + delta, turned)
     }
 
     private func raw(_ now: Float) -> (SIMD3<Float>, simd_quatf) {
@@ -484,7 +556,8 @@ enum AvatarScene {
 
     /// Parsed models, by folder + its OBJ's modification date. Switching between two looks used to
     /// parse a 5 MB OBJ again on every swap — the parse is the slowest thing this screen does and it
-    /// is pure waste for a folder that has not changed. Three is enough for a shelf of try-ons.
+    /// is pure waste for a folder that has not changed. Eight is a shelf of try-ons plus the outfit
+    /// being worn; the cache is bounded so a long session cannot grow without limit.
     private static var parsed: [String: AvatarModel] = [:]
     private static var parsedOrder: [String] = []
     private static var parsing: [String: Task<AvatarModel?, Never>] = [:]
@@ -497,8 +570,14 @@ enum AvatarScene {
 
     static func read(_ folder: URL) async -> AvatarModel? {
         let id = key(folder)
-        if let have = parsed[id] { return have }
+        if let have = parsed[id] {
+            parsedOrder.removeAll { $0 == id }
+            parsedOrder.append(id)
+            Probe.say("model: \(id.prefix(18)) parsed cache hit (\(parsedOrder.count) kept)")
+            return have
+        }
         if let running = parsing[id] { return await running.value }
+        let began = Date()
         let work = Task.detached(priority: .userInitiated) { () -> AvatarModel? in parse(folder) }
         parsing[id] = work
         let fresh = await work.value
@@ -506,10 +585,11 @@ enum AvatarScene {
         guard let fresh else { return nil }
         parsed[id] = fresh
         parsedOrder.append(id)
-        while parsedOrder.count > 3 {
+        while parsedOrder.count > 8 {
             let old = parsedOrder.removeFirst()
             parsed.removeValue(forKey: old)
         }
+        Probe.say("model: \(id.prefix(18)) parsed in \(Probe.ms(began)) (\(fresh.parts.count) parts, \(parsedOrder.count) kept)")
         return fresh
     }
 
@@ -625,11 +705,13 @@ enum AvatarScene {
         var tracks: [AvatarRig.Track] = []
         var seconds: Float = 0
         var label = ""
+        var chosenClip = false
         if let chosen = AvatarScene.clip, chosen.isPlayable, !names.isEmpty,
            chosen.boneNames.intersection(names).count >= 10 {
-            tracks = chosen.bones.map { AvatarRig.Track(name: $0.name, parent: nil, keys: $0.keys) }
+            tracks = chosen.bones.map { AvatarRig.Track(name: R15.canonical($0.name), parent: nil, keys: $0.keys) }
             seconds = chosen.duration
             label = chosen.name ?? "chosen animation"
+            chosenClip = true
         } else if let first = file?.clips.first {
             tracks = first.bones
             seconds = first.duration
@@ -640,12 +722,14 @@ enum AvatarScene {
         }
 
         if let rig = file, let binding = RigBinder.bind(model.parts, rig: rig.rig), !tracks.isEmpty {
-            let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks, into: stage)
+            let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks,
+                              stance: !chosenClip, into: stage)
             stage.rigged = !stage.tracks.isEmpty
             stage.duration = seconds
             stage.clipName = label
             stage.ground = rig.rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
-            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\", \(seconds)s")
+            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
+                      " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude")
         } else {
             for part in model.parts {
                 let node = SCNNode(geometry: geometry(part, model))
@@ -654,10 +738,65 @@ enum AvatarScene {
             Probe.say("rig: no skeleton — the figure is one static mesh, \(model.parts.count) parts")
         }
         fit(stage, lo: model.lo, hi: model.hi)
+        measureStance(stage)
+    }
+
+    /// How much of the clip a bone is allowed to show while the character is just standing there.
+    ///
+    /// The owner's rule for the stance is "almost still, plus a breath". The shipped idle is a real
+    /// Rthro loop, and its own weight shift is what read as the figure swinging from side to side, so
+    /// the legs and the hips are held at rest and only the chest, head and arms keep a trace of the
+    /// pose. A clip the owner picked is shown in full — that is what picking it means.
+    private static func stanceWeight(_ bone: String, stance: Bool) -> Float {
+        guard stance else { return 1 }
+        switch bone {
+        case "LowerTorso": return 0.10
+        case "UpperTorso": return 0.16
+        case "Head": return 0.30
+        case "LeftUpperArm", "RightUpperArm": return 0.26
+        case "LeftLowerArm", "RightLowerArm": return 0.22
+        case "LeftHand", "RightHand": return 0.18
+        default: return 0                                  // root, legs, feet: a stance does not shuffle
+        }
+    }
+
+    /// Measure what the stance actually does, on the built node tree, and write it down. This is the
+    /// evidence for "no sideways sway": the head's travel in x/z over the whole clip, in the model's
+    /// own units, next to the figure's height. A still stance reads a few thousandths of a stud.
+    static func measureStance(_ stage: AvatarStage3D) {
+        guard stage.rigged, stage.duration > 0,
+              let head = stage.tracks.first(where: { $0.node.name == "Head" })?.node else { return }
+        let saved = stage.tracks.map { ($0.node.simdPosition, $0.node.simdOrientation) }
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        let steps = 48
+        for i in 0...steps {
+            let t = stage.duration * Float(i) / Float(steps)
+            for track in stage.tracks {
+                let (place, turn) = track.track.sample(t)
+                track.node.simdPosition = place
+                track.node.simdOrientation = turn
+            }
+            let w = head.simdWorldPosition
+            lo = simd_min(lo, w)
+            hi = simd_max(hi, w)
+        }
+        for (i, track) in stage.tracks.enumerated() {
+            track.node.simdPosition = saved[i].0
+            track.node.simdOrientation = saved[i].1
+        }
+        let travel = hi - lo
+        let lateral = max(travel.x, travel.z)
+        let height = max(stage.height, 0.001)
+        let lean = atan(lateral / height) * 180 / Float.pi
+        Probe.say("stance: head x \(String(format: "%.3f", travel.x)) z \(String(format: "%.3f", travel.z))" +
+                  " y \(String(format: "%.3f", travel.y)) over \(String(format: "%.1f", stage.duration)) s" +
+                  " — lean \(String(format: "%.2f", lean))° on a \(String(format: "%.1f", height))-unit figure, " +
+                  (lateral <= height * 0.02 ? "still" : "MOVING"))
     }
 
     private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
-                              tracks: [AvatarRig.Track], into stage: AvatarStage3D) -> Int {
+                              tracks: [AvatarRig.Track], stance: Bool, into stage: AvatarStage3D) -> Int {
         var nodes: [String: SCNNode] = [:]
         var made = 0
         // studs → the model's own units: the clip's breathing is real millimetres of the character,
@@ -695,7 +834,8 @@ enum AvatarScene {
         }
         for track in tracks {
             guard let node = nodes[track.name] else { continue }
-            guard let playing = BoneTrack(track, rest: node.simdPosition, gain: gain) else { continue }
+            guard let playing = BoneTrack(track, rest: node.simdPosition, gain: gain,
+                                          weight: stanceWeight(track.name, stance: stance)) else { continue }
             stage.tracks.append((node, playing))
         }
         return made
@@ -787,6 +927,7 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
     private var dawn: TimeInterval = 0     // the first tick's time
     private var frames = 0
     private var told = false
+    private var throttled = false
     weak var view: SCNView?
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
@@ -813,6 +954,15 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
             } else {
                 Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — no skeleton bound, breathing only")
             }
+        }
+        // The shots lane measures the idle from three frames taken in the first ~3 s and never needs
+        // another moving frame after that: a software-Metal runner that keeps drawing at 12 fps for
+        // the next three minutes starves the accessibility snapshots the rest of the test takes
+        // ("Timed out while evaluating UI query"). Measured and then throttled, not turned off.
+        if throttled == false, elapsed >= 8, ProcessInfo.processInfo.arguments.contains("-uitest") {
+            throttled = true
+            view?.preferredFramesPerSecond = 3
+            Probe.say("idle: throttled to 3 fps for the test run (the motion has been measured)")
         }
         stage.turntable.eulerAngles.y = angle
         stage.eye.position = SCNVector3(0, stage.height * 0.03, -stage.distance * stage.zoom)
@@ -866,7 +1016,7 @@ struct Avatar3DView: UIViewRepresentable {
         view.antialiasingMode = testing ? .none : .multisampling4X
         view.isPlaying = true                                  // required: without it the idle delegate never ticks
         view.rendersContinuously = true                        // the idle animation needs every frame
-        view.preferredFramesPerSecond = testing ? 20 : 60
+        view.preferredFramesPerSecond = testing ? 12 : 60
         view.scene = nil
         view.delegate = context.coordinator                    // the idle tick, frame by frame
         view.isAccessibilityElement = true

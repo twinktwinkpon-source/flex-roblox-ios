@@ -3,7 +3,12 @@ import SalBloxKit
 
 @MainActor
 final class Store: ObservableObject {
-    @Published var profile: Profile { didSet { if profile != oldValue { scheduleSave() } } }
+    @Published var profile: Profile { didSet { if profile != oldValue { reindex(); scheduleSave() } } }
+    /// Item key → the copy in the wardrobe, and the keys that are on. Rebuilt once per profile change
+    /// instead of scanned per tile: a shelf of forty tiles used to walk the whole wardrobe once for
+    /// each of them on every scroll frame, which is part of why dragging it felt heavy.
+    @Published private(set) var ownedByKey: [String: Item] = [:]
+    @Published private(set) var wornKeys: Set<String> = []
     @Published private(set) var avatar: UIImage?
     @Published private(set) var modelVersion = 0
     @Published private(set) var drawing = false
@@ -12,6 +17,9 @@ final class Store: ObservableObject {
     @Published private(set) var saveProblem = ""
     @Published private(set) var undone: [[String]] = []
     @Published private(set) var redone: [[String]] = []
+    /// The animations the last look itself carried (`animations` in the definition: Idle, Walk, Run…).
+    /// They are what the Animations shelf lists first, so a copied skin's own stance is one tap away.
+    @Published private(set) var lookAnimations: [String: Int64] = [:]
     /// No profile.json yet (or a bare "Player1" with nothing in it): the first screen has to ask for a name.
     @Published private(set) var needsName = false
     /// The account the avatar service is logged into, offered as the default on that first screen.
@@ -25,6 +33,22 @@ final class Store: ObservableObject {
     static let profileFile = dir.appendingPathComponent("profile.json")
     static let avatarFile = dir.appendingPathComponent("avatar.png")
     private var pendingSave: DispatchWorkItem?
+
+    private func reindex() {
+        var byKey: [String: Item] = [:]
+        var worn: Set<String> = []
+        for item in profile.items {
+            byKey[item.key] = item
+            if item.wearing { worn.insert(item.key) }
+        }
+        ownedByKey = byKey
+        wornKeys = worn
+    }
+
+    /// The wardrobe copy of a catalog row, by key: the shelf asks this for every tile it paints, and
+    /// walking fifty items per tile per scroll frame is what made the skins picker feel heavy.
+    func owns(_ item: Item) -> Item? { ownedByKey[item.key] }
+    func isWorn(_ item: Item) -> Bool { wornKeys.contains(item.key) }
 
     init() {
         var loaded = Profile()
@@ -40,6 +64,7 @@ final class Store: ObservableObject {
             }
         }
         profile = loaded
+        reindex()
         saveProblem = problem
         #if DEBUG
         // The shots lane has no fingers. `-uitest` means "start from nothing and draw the account
@@ -278,11 +303,14 @@ final class Store: ObservableObject {
     func saveOutfit(named name: String) {
         let outfit = profile.saveOutfit(named: name)
         if let png = avatar?.pngData() { try? png.write(to: Self.outfitPicture(outfit.id), options: .atomic) }
+        OutfitPictures.forget(outfit.id)
+        Probe.say("outfit: saved \"\(outfit.name)\" (\\(outfit.keys.count) keys)")
     }
 
     func deleteOutfit(_ outfit: Outfit) {
         profile.outfits.removeAll { $0.id == outfit.id }
         try? FileManager.default.removeItem(at: Self.outfitPicture(outfit.id))
+        OutfitPictures.forget(outfit.id)
     }
 
     static func outfitPicture(_ id: Int) -> URL { dir.appendingPathComponent("outfit-\(id).png") }
@@ -470,6 +498,14 @@ final class Store: ObservableObject {
         // version is what made a wear feel like fifteen seconds even when the model was local.
         modelVersion += 1
         Probe.say("wear t3 stage \(Probe.ms(t0))")
+        // The look's own animations travel with it. The service already read them out of the outfit
+        // definition; this is what makes a copied skin keep the way it stands instead of borrowing
+        // ours. Only applied when nothing has been chosen, so a picked clip is never overridden.
+        if look.animations != lookAnimations { lookAnimations = look.animations }
+        if profile.animation == nil, let idle = look.animations["Idle"] {
+            Probe.say("anim: the look carries its own idle (\(idle)) — applying it")
+            Task { await self.play(animation: idle, named: nil) }
+        }
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,
            let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {
@@ -547,4 +583,25 @@ final class Store: ObservableObject {
         }
         profile = p
     }
+}
+
+/// Outfit thumbnails, decoded once.
+///
+/// The Customize shelf re-evaluates a cell's body on every scroll frame, and
+/// `UIImage(contentsOfFile:)` inside it decoded a PNG from disk each time that happened — the
+/// "picking a skin lags" the owner reported. The picture is written once per saved outfit and never
+/// changes except on save or delete, so one decode per outfit per session is all that is needed.
+@MainActor
+enum OutfitPictures {
+    private static let cache = NSCache<NSString, UIImage>()
+    private static func key(_ id: Int) -> NSString { "\(id)" as NSString }
+
+    static func image(_ id: Int) -> UIImage? {
+        if let have = cache.object(forKey: key(id)) { return have }
+        guard let picture = UIImage(contentsOfFile: Store.outfitPicture(id).path) else { return nil }
+        cache.setObject(picture, forKey: key(id))
+        return picture
+    }
+
+    static func forget(_ id: Int) { cache.removeObject(forKey: key(id)) }
 }
