@@ -93,6 +93,17 @@ final class SalBloxShots: XCTestCase {
                     problems.append(String(format: "the avatar band is flat (sd %.1f) — no model is drawn there", stats.sd))
                 }
             }
+            // A headless figure is still "not flat" as a whole, so the crown is measured on its own:
+            // the top of the head is the only thing up there, and a model that came back without one
+            // leaves the studio gradient behind (sd ~1-2, no structure at all).
+            let crown = CGRect(x: band.minX + band.width * 0.2, y: band.minY + 2,
+                               width: band.width * 0.6, height: band.height * 0.18)
+            if let s = bandStats(a, region: crown) {
+                note(String(format: "crown mean %.1f sd %.1f (a head has structure here)", s.mean, s.sd))
+                if s.sd < 2.5 {
+                    problems.append(String(format: "the crown of the avatar band is empty (sd %.1f) — the figure may have no head", s.sd))
+                }
+            }
         } else {
             shot("00 no avatar")
             problems.append("the 3D avatar never mounted (no avatar3D element) — Documents/probe.log says why")
