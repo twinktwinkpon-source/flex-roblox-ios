@@ -32,11 +32,18 @@ struct AppearanceView: View {
     @State private var priceText = ""
     @State private var priceProblem = ""
     @State private var raised = false
-    // The sheet edge is a NUMBER, not a switch: 0 = the resting edge, 1 = the 92 % edge. A drag
-    // writes it straight through, so the sheet follows the finger; a release springs it to 0 or 1.
-    // `grab` remembers where the finger took hold, so a second drag does not jump.
-    @State private var edge: CGFloat = 0
-    @State private var grab: CGFloat?
+    // The sheet edge is a NUMBER OF POINTS, not a switch: `lift` is how far the sheet's top has been
+    // pulled above its resting edge, measured on the finger. A drag writes it straight through (with a
+    // rubber band past both ends, never a hard cap), a release springs it to 0 or to `maxLift`, which
+    // is the 92 %-of-the-screen edge the owner asked for. `grabLift` remembers where the finger took
+    // hold so a second drag does not jump, and `scrollY` is the list's own offset: while the list is
+    // scrolled the finger belongs to the list, not to the sheet.
+    @State private var lift: CGFloat = 0
+    @State private var grabLift: CGFloat?
+    @State private var maxLiftNow: CGFloat = 300           // the distance to the 92 % edge, in points
+    @State private var scrollY: CGFloat = 0
+    @State private var shown = 9                          // how many shop rows are built so far
+    @State private var animationChoices: [Item] = []
     @State private var shelf = Shelf.avatars    // Customize's tab
     @State private var slotPicked: [Shelf: String] = [:]
     @State private var suggested: [String: [Item]] = [:]
@@ -89,20 +96,15 @@ struct AppearanceView: View {
             let rest = max(min(geo.size.height * ratio, min(restTop, room)), 150)
             // The raised edge is measured on the SCREEN, not on the container: the owner's number is
             // "92 % of the screen", and this container is the screen minus the tab bar and the status
-            // area — a 0.08 share of it left the sheet at ~87 % of what he actually sees. The tab bar
-            // is hidden while the sheet is up, so the sheet really does run to the bottom edge.
+            // area — a 0.08 share of it left the sheet at ~87 % of what he actually sees. There is no
+            // share-of-container cap here any more (a `h * 0.32` clamp was what kept the raised sheet
+            // from ever reaching 92 % on a tall phone): the only limit is the resting edge itself.
             let screenH = UIScreen.main.bounds.height
-            // The floor is 6 pt, not 24: this container starts ~62 pt down the screen (under the
-            // status bar), so `8 % of the screen` lands only ~8 pt below it — a 24 pt floor quietly
-            // capped the sheet at 90.2 % (measured), which is not the number he asked for.
-            let rise = max(min(screenH * 0.08 - geo.frame(in: .global).minY, geo.size.height * 0.32), 6)
-            let travel = max(rest - rise, 1)
-            // Over-dragging past either edge is damped to a fifth, the way a real sheet resists:
-            // the edge moves a little, so the gesture feels attached instead of blocked.
-            let eased = edge < 0 ? edge * 0.2 : (edge > 1 ? 1 + (edge - 1) * 0.2 : edge)
-            let top = min(max(rest - travel * eased, rise - travel * 0.2), rest + travel * 0.2)
+            let rise = max(screenH * 0.08 - geo.frame(in: .global).minY, 0)
+            let maxLift = max(rest - rise, 8)
+            let top = rest - lift
             // 0 at rest, 1 with the sheet at its top edge — this is what the camera answers to.
-            let grown = CGFloat(min(max(edge, 0), 1))
+            let grown = CGFloat(min(max(lift / maxLift, 0), 1))
             // How much of the stage the resting shelf covers. The stage is `restTop + 16` tall and
             // the shelf's edge lands at `rest` in container coordinates, so everything below
             // `restTop + 16 - rest` is behind sheet: the 3D view used to run under it and the
@@ -112,7 +114,7 @@ struct AppearanceView: View {
             let covered = min(max(restTop + 16 - top, 0), 110)
             ZStack(alignment: .top) {
                 stage(covered: covered, grown: grown).frame(width: geo.size.width)
-                sheet(travel: travel).frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
+                sheet(maxLift: maxLift).frame(width: geo.size.width, height: max(geo.size.height - top, 0)).offset(y: top)
                 if hunting && composing { searchPage.frame(width: geo.size.width).zIndex(5) }
             }
             // The stack must own the WHOLE screen, not just its tallest child. The sheet is offset
@@ -146,7 +148,6 @@ struct AppearanceView: View {
         // and comes back the moment the sheet drops or the search page opens.
         .onChange(of: hunting) { _, _ in hideBar(hunting || raised) }
         .onChange(of: raised) { _, _ in hideBar(hunting || raised) }
-        .onAppear { edge = raised ? 1 : 0 }
     }
 
     private func stage(covered: CGFloat, grown: CGFloat) -> some View {
@@ -398,7 +399,7 @@ struct AppearanceView: View {
         .accessibilityIdentifier("tab-\(title)")
     }
 
-    private func sheet(travel: CGFloat) -> some View {
+    private func sheet(maxLift: CGFloat) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 // The grab bar. No chevron, no Button: the original's sheet is moved by the finger
@@ -422,52 +423,75 @@ struct AppearanceView: View {
             // grid can never slide under the segment/category row while the sheet is dragged.
             .background(Color.bg)
             .zIndex(1)
-            .simultaneousGesture(sheetDrag(travel))
+            .simultaneousGesture(sheetDrag(maxLift))
             ScrollView {
-                if customize { inventory } else { marketplace }
+                VStack(spacing: 0) {
+                    // Where the list has scrolled to, so the sheet knows when the finger belongs to
+                    // it: at the top a downward drag pulls the sheet, anywhere else the list scrolls.
+                    GeometryReader { g in
+                        Color.clear.preference(key: ScrollTop.self, value: g.frame(in: .named("sheetspace")).minY)
+                    }
+                    .frame(height: 0)
+                    if customize { inventory } else { marketplace }
+                }
             }
+            .coordinateSpace(name: "sheetspace")
+            .onPreferenceChange(ScrollTop.self) { scrollY = $0 }
+            .simultaneousGesture(sheetDrag(maxLift, fromList: true), including: (lift > 1 || scrollY > -1) ? .all : .none)
             .frame(maxHeight: .infinity, alignment: .top)
             .refreshable { if !customize { await load() } }
             if let t = store.trial, !customize { trialBar(t) }
         }
         .background(Color.bg, in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
+        // The travel to the 92 % edge is measured in the parent's GeometryReader; the two places that
+        // settle the sheet without a finger on it (a search, a try-on) get it from here.
+        .onAppear { maxLiftNow = maxLift }
+        .onChange(of: maxLift) { _, now in maxLiftNow = now }
     }
 
     /// The whole edge is one gesture: the finger moves the sheet (it follows, damped past either
     /// end), and the finger's own momentum decides where it settles.
     ///
-    /// There is no tap target and no chevron on the handle any more. A button that jumps 92 % is not
-    /// what the original does — in the original the list is pulled, and the avatar's camera answers
-    /// to the same pull. `grab` records where the finger took hold so a drag that starts on a moving
-    /// edge never jumps back to zero.
-    private func sheetDrag(_ travel: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+    /// There is no tap target and no chevron on the handle. A button that jumps to 92 % is not what
+    /// the original does — in the original the list is pulled, and the avatar's camera answers to the
+    /// same pull. The value is a distance in points, written straight from the finger: no normalized
+    /// edge, no cap on how far the sheet can travel, and the overshoot is the rubber band a real sheet
+    /// has (a quarter of the finger past each end) instead of a wall.
+    private func sheetDrag(_ maxLift: CGFloat, fromList: Bool = false) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { g in
-                guard abs(g.translation.height) > abs(g.translation.width) else { return }
-                if grab == nil { grab = edge }
-                let from = grab ?? edge
+                let dy = g.translation.height
+                guard abs(dy) > abs(g.translation.width) else { return }
+                // A scrolled list keeps its own scroll, and an upward drag on a list is a scroll too:
+                // only the pull that the sheet owns reaches it. The handle owns every vertical drag.
+                if fromList, lift <= 0.5, scrollY < -0.5 || dy < 0 { return }
+                if grabLift == nil { grabLift = lift }
+                var next = (grabLift ?? lift) - dy
+                if next < 0 { next *= 0.24 }
+                else if next > maxLift { next = maxLift + (next - maxLift) * 0.24 }
                 var quiet = Transaction()
                 quiet.animation = nil
-                withTransaction(quiet) { edge = from - g.translation.height / max(travel, 1) }
+                withTransaction(quiet) { lift = next }
             }
             .onEnded { g in
-                guard abs(g.translation.height) > abs(g.translation.width) else { grab = nil; return }
+                grabLift = nil
+                guard abs(g.translation.height) > abs(g.translation.width) else { return }
+                guard lift > 0.5 || scrollY < -0.5 else { return }
                 // A flick decides on its own; a slow drag has to be past half way. Same rule as a
                 // system sheet, and the same rule the original's list uses.
                 let ahead = g.predictedEndTranslation.height - g.translation.height
                 let target: Bool
                 if ahead < -90 { target = true }
                 else if ahead > 90 { target = false }
-                else { target = edge > 0.5 }
-                grab = nil
+                else { target = lift > maxLift / 2 }
                 settle(target)
             }
     }
 
     /// Move the edge to its resting or its 92 % end, and tell the tab bar which one it is.
     private func settle(_ up: Bool) {
-        grab = nil
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { edge = up ? 1 : 0 }
+        grabLift = nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { lift = up ? maxLiftNow : 0 }
         if raised != up { raised = up }
     }
 
@@ -586,12 +610,20 @@ struct AppearanceView: View {
             if loading && results.isEmpty { ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.bottom, 12) }
             if let failure { Text(failure).font(.builder(14.5)).foregroundStyle(Color.faint).padding(.bottom, 12).accessibilityIdentifier("catalogFailure") }
             LazyVGrid(columns: grid, spacing: 20) {
-                ForEach(front ? Array(assets.prefix(3)) : sorted) { catalogTile($0) }
+                ForEach(front ? Array(assets.prefix(3)) : Array(sorted.prefix(shown))) { catalogTile($0) }
             }
             if front && !styles.isEmpty { exploreStyles }
             if front {
-                LazyVGrid(columns: grid, spacing: 20) { ForEach(Array(assets.dropFirst(3))) { catalogTile($0) } }
+                LazyVGrid(columns: grid, spacing: 20) { ForEach(Array(assets.dropFirst(3).prefix(shown))) { catalogTile($0) } }
                     .padding(.top, 26)
+            }
+            // Six at a time, not thirty: a shop where every row is built and every picture is asked
+            // for at once is what made the list heavy to drag. The next six arrive when the sentinel
+            // below the last row comes into view.
+            if sorted.count > shown {
+                ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 24)
+                    .onAppear { if shown < 90 { shown += 6 } }
+                    .accessibilityIdentifier("moreTiles")
             }
             if next != nil {
                 ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 24)
@@ -702,8 +734,14 @@ struct AppearanceView: View {
                 }
                 if !styles.isEmpty {
                     Text("You May Also Like").font(.builder(20, .bold)).frame(height: 24).padding(.top, 30).padding(.bottom, 12)
-                    LazyVGrid(columns: grid, spacing: 20) { ForEach(styles) { catalogTile($0) } }
+                    LazyVGrid(columns: grid, spacing: 20) { ForEach(Array(styles.prefix(shown))) { catalogTile($0) } }
+                    if styles.count > shown { moreRows }
                 }
+            } else if shelf == .animations {
+                // Animations are not worn like a hat: the shelf is a list of packages you can put on,
+                // and the panel says which one the character is playing right now.
+                animationPanel.padding(.top, 11)
+                suggestions(Self.categories["Animations"] ?? "")
             } else if let slot = currentSlot, slot.name == "Build" {
                 slotRow.padding(.top, 11)
                 buildPanel.padding(.top, 20)
@@ -909,16 +947,82 @@ struct AppearanceView: View {
     }
 
     private func owned(_ list: [Item]) -> some View {
-        LazyVGrid(columns: grid, spacing: 20) {
-            ForEach(list) { item in
-                Button { store.wear(item, !item.wearing) } label: { tile(item, showCreator: false) }
-                    .accessibilityIdentifier("inventoryItem")
-                    .contextMenu {
-                        Button("Change price") { priceText = item.price.map(String.init) ?? ""; pricing = item }
-                        Button("Open its page") { open(.item(item)) }
-                        Button("Remove", role: .destructive) { store.profile.items.removeAll { $0.same(item) } }
-                    }
+        VStack(spacing: 0) {
+            LazyVGrid(columns: grid, spacing: 20) {
+                ForEach(Array(list.prefix(shown))) { item in
+                    Button { store.wear(item, !item.wearing) } label: { tile(item, showCreator: false) }
+                        .accessibilityIdentifier("inventoryItem")
+                        .contextMenu {
+                            Button("Change price") { priceText = item.price.map(String.init) ?? ""; pricing = item }
+                            Button("Open its page") { open(.item(item)) }
+                            Button("Remove", role: .destructive) { store.profile.items.removeAll { $0.same(item) } }
+                        }
+                }
             }
+            if list.count > shown { moreRows }
+        }
+    }
+
+    /// The sentinel under a list: the next six rows are built when it comes into view. Nothing is
+    /// thrown away — the grid only ever holds what has been scrolled to.
+    private var moreRows: some View {
+        ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 24)
+            .onAppear { if shown < 96 { shown += 6 } }
+            .accessibilityIdentifier("moreRows")
+    }
+
+    /// The Animations shelf: what the character is playing, and every animation package the catalog
+    /// offers to put on instead — the skin's own included, once a copied avatar brought one.
+    private var animationPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Playing").font(.builder(20, .bold)).frame(height: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(store.profile.animationName ?? "Rthro idle").font(.builder(15.5, .medium)).lineLimit(1)
+                Text(store.profile.animation.map { "Animation asset \($0)" } ?? "The stance this build ships with")
+                    .font(.builder(12.5)).foregroundStyle(Color.faint).lineLimit(1)
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("animationNow")
+
+            Text("Animation packages").font(.builder(20, .bold)).frame(height: 24).padding(.top, 22)
+            if animationChoices.isEmpty {
+                ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 18)
+            } else {
+                LazyVGrid(columns: grid, spacing: 20) {
+                    ForEach(Array(animationChoices.prefix(shown))) { item in
+                        Button { chooseAnimation(item) } label: {
+                            ItemCard(item: item, showCreator: true)
+                                .overlay(alignment: .topTrailing) {
+                                    if playing(item) {
+                                        Image(systemName: "checkmark.circle.fill").font(.builder(24))
+                                            .foregroundStyle(.white, Color.bloxBlue).padding(6)
+                                    }
+                                }
+                        }
+                        .accessibilityIdentifier("animationChoice")
+                        .accessibilityLabel(playing(item) ? "\(item.name), playing" : item.name)
+                    }
+                }
+                if animationChoices.count > shown { moreRows }
+            }
+        }
+        .task {
+            if animationChoices.isEmpty {
+                animationChoices = (try? await Roblox.search("", category: Self.categories["Animations"]))?.items ?? []
+            }
+        }
+    }
+
+    private func playing(_ item: Item) -> Bool {
+        item.bundle ? store.profile.animationName == item.name : store.profile.animation == item.id
+    }
+
+    private func chooseAnimation(_ item: Item) {
+        Task {
+            if item.bundle { await store.play(animationBundle: item.id, named: item.name) }
+            else { await store.play(animation: item.id, named: item.name) }
         }
     }
 
@@ -965,6 +1069,8 @@ struct AppearanceView: View {
         let q = searchText, taxonomy = self.taxonomy
         loading = true
         failure = nil
+        shown = 9                                   // a new shelf starts with three rows, not thirty
+        scrollY = 0
         for (attempt, pause) in [0, 2, 5].enumerated() {
             if attempt > 0 { try? await Task.sleep(for: .seconds(pause)) }
             guard mine == asked else { return }
@@ -1015,6 +1121,14 @@ struct AppearanceView: View {
         }
         store.profile.items[i].price = t.isEmpty ? nil : number(from: t)
     }
+}
+
+/// The list's own scroll offset in the sheet's coordinate space: 0 at the top, negative once it has
+/// scrolled. The sheet asks this before taking a downward drag off the list — without it a pull on a
+/// scrolled list would drag the sheet instead of the list.
+private struct ScrollTop: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private struct BuildSlider: View {

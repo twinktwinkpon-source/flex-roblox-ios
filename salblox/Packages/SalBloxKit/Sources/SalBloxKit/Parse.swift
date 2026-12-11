@@ -104,6 +104,7 @@ public enum Parse {
                 let id: Int64; let itemType: String; let name: String; let creatorName: String?; let price: Int?
                 let lowestPrice: Int?; let lowestResalePrice: Int?; let unitsAvailableForConsumption: Int?
                 let itemRestrictions: [String]?; let creatorHasVerifiedBadge: Bool?; let assetType: Int?
+                let bundleType: Int?
                 let thumb: String?     // the service resolves the art, so a phone needs no second call
             }
             let data: [Lenient<I>]
@@ -114,7 +115,8 @@ public enum Parse {
             let soldOut = collectible && (i.unitsAvailableForConsumption ?? 0) == 0 && (i.lowestResalePrice ?? 0) > 0
             return Item(id: i.id, bundle: i.itemType == "Bundle", name: i.name, creator: i.creatorName ?? "Roblox",
                         price: soldOut ? i.lowestResalePrice : (i.price ?? i.lowestPrice), thumb: i.thumb,
-                        creatorVerified: i.creatorHasVerifiedBadge, limited: collectible ? true : nil, kind: i.assetType)
+                        creatorVerified: i.creatorHasVerifiedBadge, limited: collectible ? true : nil, kind: i.assetType,
+                        bundleType: i.bundleType)
         }
     }
 

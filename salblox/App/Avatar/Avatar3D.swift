@@ -359,30 +359,50 @@ enum RigBinder {
 }
 
 /// One bone's keys, ready to be sampled. Times are seconds from the clip's start.
+///
+/// The keys are the pose Roblox stored for that bone: a CFrame relative to its parent, in studs. The
+/// mesh the service drew is already standing in the avatar's rest pose, so what the node must apply
+/// is the *difference* from the clip's own first key — the pose's constant part is already in the
+/// geometry. Applying the absolute keys instead (which is what this did) rotates every limb by its
+/// own rest angle a second time and adds the whole chain up: that is the sideways swing the owner
+/// saw. Here the first key is the baseline, the rest is the bone's rest offset in model units, and
+/// `gain` converts the clip's studs into those units.
 struct BoneTrack {
     let times: [Float]
     let move: [SIMD3<Float>]
     let turn: [simd_quatf]
     let rest: SIMD3<Float>
+    let baseMove: SIMD3<Float>
+    let baseTurn: simd_quatf
+    let gain: Float
 
-    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>) {
+    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>, gain: Float) {
         var t: [Float] = [], m: [SIMD3<Float>] = [], q: [simd_quatf] = []
         for key in track.keys where key.count >= 8 {
             t.append(key[0])
             m.append(SIMD3<Float>(key[1], key[2], key[3]))
             q.append(simd_quatf(ix: key[4], iy: key[5], iz: key[6], r: key[7]))
         }
+        guard t.count >= 2 else { return nil }
         self.rest = rest
+        self.gain = gain > 0 ? gain : 1
         self.times = t
         self.move = m
         self.turn = q
-        if t.count < 2 { return nil }
+        self.baseMove = m[0]
+        self.baseTurn = q[0]
     }
 
-    /// Linear on the way, slerp on the turn — the same thing Roblox's own player does between keys.
+    /// Linear on the way, slerp on the turn — the same thing Roblox's own player does between keys —
+    /// then the delta from the clip's first key, expressed in the bone's own space.
     func sample(_ now: Float) -> (SIMD3<Float>, simd_quatf) {
-        if now <= times[0] { return (rest + move[0], turn[0]) }
-        if now >= times[times.count - 1] { return (rest + move[move.count - 1], turn[turn.count - 1]) }
+        let (place, turn) = raw(now)
+        return (rest + (place - baseMove) * gain, simd_mul(baseTurn.inverse, turn))
+    }
+
+    private func raw(_ now: Float) -> (SIMD3<Float>, simd_quatf) {
+        if now <= times[0] { return (move[0], turn[0]) }
+        if now >= times[times.count - 1] { return (move[move.count - 1], turn[turn.count - 1]) }
         var lo = 0, hi = times.count - 1
         while hi - lo > 1 {
             let mid = (lo + hi) / 2
@@ -390,7 +410,7 @@ struct BoneTrack {
         }
         let span = times[hi] - times[lo]
         let u = span > 0.0001 ? (now - times[lo]) / span : 0
-        return (rest + move[lo] + (move[hi] - move[lo]) * u, simd_slerp(turn[lo], turn[hi], u))
+        return (move[lo] + (move[hi] - move[lo]) * u, simd_slerp(turn[lo], turn[hi], u))
     }
 }
 
@@ -408,6 +428,7 @@ final class AvatarStage3D {
     /// re-centres the character on the root bone, so `fit` has to undo exactly that much and no more.
     var ground = SIMD3<Float>(repeating: 0)
     var duration: Float = 0
+    var clipName = ""
     var rigged = false
     var zoom: Float = 1
     var height: Float = 1
@@ -454,22 +475,58 @@ enum AvatarShadow {
 @MainActor
 enum AvatarScene {
     private static var model: AvatarModel?
+    /// The animation the character plays, chosen by the store (the skin's own, or one picked in the
+    /// Animations shelf). nil = the clip this build ships with.
+    private static var chosen: AnimationClip?
 
-    nonisolated static func read(_ folder: URL) async -> AvatarModel? {
-        await Task.detached(priority: .userInitiated) { () -> AvatarModel? in
-            guard let obj = try? String(contentsOf: folder.appendingPathComponent("a.obj"), encoding: .utf8) else { return nil }
-            let groups = splitObj(obj)
-            guard !groups.isEmpty else { return nil }
-            let materials = (try? String(contentsOf: folder.appendingPathComponent("a.mtl"), encoding: .utf8)).map(parseMtl) ?? [:]
-            var pictures: [String: UIImage] = [:]
-            for file in Set(materials.values.compactMap(\.texture)) {
-                if let data = try? Data(contentsOf: folder.appendingPathComponent(file)) { pictures[file] = UIImage(data: data) }
-            }
-            var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-            var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-            for g in groups { lo = simd_min(lo, g.lo); hi = simd_max(hi, g.hi) }
-            return AvatarModel(parts: groups, materials: materials, pictures: pictures, lo: lo, hi: hi)
-        }.value
+    static func setClip(_ clip: AnimationClip?) { chosen = clip }
+    static var clip: AnimationClip? { chosen }
+
+    /// Parsed models, by folder + its OBJ's modification date. Switching between two looks used to
+    /// parse a 5 MB OBJ again on every swap — the parse is the slowest thing this screen does and it
+    /// is pure waste for a folder that has not changed. Three is enough for a shelf of try-ons.
+    private static var parsed: [String: AvatarModel] = [:]
+    private static var parsedOrder: [String] = []
+    private static var parsing: [String: Task<AvatarModel?, Never>] = [:]
+
+    private static func key(_ folder: URL) -> String {
+        let obj = folder.appendingPathComponent("a.obj")
+        let when = (try? FileManager.default.attributesOfItem(atPath: obj.path))?[.modificationDate] as? Date
+        return folder.lastPathComponent + ":" + String(Int(when?.timeIntervalSince1970 ?? 0))
+    }
+
+    static func read(_ folder: URL) async -> AvatarModel? {
+        let id = key(folder)
+        if let have = parsed[id] { return have }
+        if let running = parsing[id] { return await running.value }
+        let work = Task.detached(priority: .userInitiated) { () -> AvatarModel? in parse(folder) }
+        parsing[id] = work
+        let fresh = await work.value
+        parsing[id] = nil
+        guard let fresh else { return nil }
+        parsed[id] = fresh
+        parsedOrder.append(id)
+        while parsedOrder.count > 3 {
+            let old = parsedOrder.removeFirst()
+            parsed.removeValue(forKey: old)
+        }
+        return fresh
+    }
+
+    /// The whole parse, off the main thread: the OBJ text, its groups, the MTL and the textures.
+    private nonisolated static func parse(_ folder: URL) -> AvatarModel? {
+        guard let obj = try? String(contentsOf: folder.appendingPathComponent("a.obj"), encoding: .utf8) else { return nil }
+        let groups = splitObj(obj)
+        guard !groups.isEmpty else { return nil }
+        let materials = (try? String(contentsOf: folder.appendingPathComponent("a.mtl"), encoding: .utf8)).map(parseMtl) ?? [:]
+        var pictures: [String: UIImage] = [:]
+        for file in Set(materials.values.compactMap(\.texture)) {
+            if let data = try? Data(contentsOf: folder.appendingPathComponent(file)) { pictures[file] = UIImage(data: data) }
+        }
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for g in groups { lo = simd_min(lo, g.lo); hi = simd_max(hi, g.hi) }
+        return AvatarModel(parts: groups, materials: materials, pictures: pictures, lo: lo, hi: hi)
     }
 
     static func prepare() async -> Bool {
@@ -552,22 +609,43 @@ enum AvatarScene {
         return true
     }
 
-    /// Build the character: a bone tree driven by Roblox's keyframes when the rig is in the bundle,
-    /// one static mesh when it is not.
+    /// Build the character: a bone tree driven by keyframes when the rig is in the bundle, one static
+    /// mesh when it is not. The clip is the chosen animation when the store has one that poses this
+    /// rig, and the Rthro idle this build ships with otherwise.
     private static func dress(_ stage: AvatarStage3D, with model: AvatarModel) {
         for child in stage.body.childNodes { child.removeFromParentNode() }
         stage.tracks = []
         stage.duration = 0
+        stage.clipName = ""
         stage.rigged = false
         stage.ground = .zero
 
-        if let rig = AvatarRig.shared, let clip = rig.clips.first,
-           let binding = RigBinder.bind(model.parts, rig: rig.rig) {
-            let nodes = build(binding: binding, rig: rig.rig, model: model, clip: clip, into: stage)
+        let file = AvatarRig.shared
+        let names = Set(file?.rig.map(\.name) ?? [])
+        var tracks: [AvatarRig.Track] = []
+        var seconds: Float = 0
+        var label = ""
+        if let chosen = AvatarScene.clip, chosen.isPlayable, !names.isEmpty,
+           chosen.boneNames.intersection(names).count >= 10 {
+            tracks = chosen.bones.map { AvatarRig.Track(name: $0.name, parent: nil, keys: $0.keys) }
+            seconds = chosen.duration
+            label = chosen.name ?? "chosen animation"
+        } else if let first = file?.clips.first {
+            tracks = first.bones
+            seconds = first.duration
+            label = first.name
+            if let chosen = AvatarScene.clip {
+                Probe.say("anim: \"\(chosen.name ?? "?")\" does not pose this rig (\(chosen.bones.count) bones) — keeping \"\(first.name)\"")
+            }
+        }
+
+        if let rig = file, let binding = RigBinder.bind(model.parts, rig: rig.rig), !tracks.isEmpty {
+            let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks, into: stage)
             stage.rigged = !stage.tracks.isEmpty
-            stage.duration = clip.duration
+            stage.duration = seconds
+            stage.clipName = label
             stage.ground = rig.rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
-            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated, \(clip.duration)s")
+            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\", \(seconds)s")
         } else {
             for part in model.parts {
                 let node = SCNNode(geometry: geometry(part, model))
@@ -579,9 +657,24 @@ enum AvatarScene {
     }
 
     private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
-                              clip: AvatarRig.Clip, into stage: AvatarStage3D) -> Int {
+                              tracks: [AvatarRig.Track], into stage: AvatarStage3D) -> Int {
         var nodes: [String: SCNNode] = [:]
         var made = 0
+        // studs → the model's own units: the clip's breathing is real millimetres of the character,
+        // not a number invented here.
+        var rigLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var rigHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for bone in rig {
+            let c = SIMD3<Float>(bone.center.count > 2 ? bone.center[0] : 0, bone.center.count > 2 ? bone.center[1] : 0,
+                                 bone.center.count > 2 ? bone.center[2] : 0)
+            let s = SIMD3<Float>(bone.size.count > 2 ? bone.size[0] : 0, bone.size.count > 2 ? bone.size[1] : 0,
+                                 bone.size.count > 2 ? bone.size[2] : 0)
+            rigLo = simd_min(rigLo, c - s / 2)
+            rigHi = simd_max(rigHi, c + s / 2)
+        }
+        let rigHeight = rigHi.y - rigLo.y
+        let gain: Float = rigHeight > 0.01 ? (model.hi.y - model.lo.y) / rigHeight : 1
+
         for bone in rig {
             let node = SCNNode()
             node.name = bone.name
@@ -600,9 +693,9 @@ enum AvatarScene {
             }
             made += 1
         }
-        for track in clip.bones {
+        for track in tracks {
             guard let node = nodes[track.name] else { continue }
-            guard let playing = BoneTrack(track, rest: node.simdPosition) else { continue }
+            guard let playing = BoneTrack(track, rest: node.simdPosition, gain: gain) else { continue }
             stage.tracks.append((node, playing))
         }
         return made
@@ -673,18 +766,17 @@ enum AvatarScene {
     }
 }
 
-/// The idle — Roblox's own now.
+/// The idle — the clip's own, and nothing else.
 ///
-/// `AvatarRig.json` carries `Locomotion_Rthro_Idle`: 241 keyframes of ten seconds, a CFrame per
-/// bone. This class walks them once per rendered frame, slerping between the two keys that bracket
-/// the clock, and sets each bone node. Nothing here invents motion: if the file is missing, the
-/// figure is a statue and says so in probe.log, because the old handmade sway was a lie dressed as
-/// an animation.
+/// `AvatarRig.json` carries `Locomotion_Rthro_Idle`: 241 keyframes of ten seconds, a CFrame per bone,
+/// and the store can replace it with any animation the service read out of a skin (or the one picked
+/// in the Animations shelf). This class walks the keys once per rendered frame, slerping between the
+/// two that bracket the clock, and applies each bone's delta from the clip's first key.
 ///
-/// `SCNView.isPlaying` must be true (with `rendersContinuously`) or SceneKit never calls this, and
-/// the view has to say so itself once it is in a window: `isPlaying` set before a scene exists does
-/// not always survive the assignment, and a stage that draws one frame and freezes is exactly the
-/// "statue" the shots lane once photographed (0 of 10660 pixels moved over 2.6 s).
+/// What it does NOT do is roll the figure side to side. A handmade ±2° roll used to stand in for "an
+/// idle" whenever the rig did not bind, and it read as the character swaying; the owner's rule is a
+/// stance that stands still and breathes. The only motion added here is that breath, and it is a
+/// symmetric scale around the figure's own axis, so the silhouette grows instead of leaning.
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
@@ -715,25 +807,23 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         if !told, elapsed >= 1.2 {
             told = true
             if stage.rigged {
-                Probe.say(String(format: "idle: %d ticks in %.2f s — Rthro keyframes on %d bones, clip %.2f s",
-                                 frames, elapsed, stage.tracks.count, stage.duration))
+                Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — keyframes on " +
+                          "\(stage.tracks.count) bones (clip \"\(stage.clipName)\" \(String(format: "%.1f", stage.duration)) s), " +
+                          "breathing ±1.2%, no sway")
             } else {
-                Probe.say(String(format: "idle: %d ticks in %.2f s — no skeleton bound, fallback sway (not an animation)",
-                                 frames, elapsed))
+                Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — no skeleton bound, breathing only")
             }
         }
         stage.turntable.eulerAngles.y = angle
         stage.eye.position = SCNVector3(0, stage.height * 0.03, -stage.distance * stage.zoom)
 
-        guard stage.rigged, stage.duration > 0 else {
-            // No skeleton for this character (an R6 body, or a bundle without the rig file): the
-            // figure keeps the old handmade sway, and probe.log says so in as many words. It is a
-            // fallback, not Roblox's animation, and it is never reported as one.
-            if told, !stage.rigged, stage.height > 0 {
-                stage.body.eulerAngles = SCNVector3(sin(Float(time) * 0.37) * 0.012, 0, sin(Float(time) * 0.9) * 0.035)
-            }
-            return
-        }
+        // The breath: a symmetric scale about the figure's own axis. It keeps the stance perfectly
+        // still — no roll, no drift, no sideways slide — while the silhouette keeps a pulse, which is
+        // what "an idle" is supposed to look like on a character standing in a shop.
+        let breath = 1 + 0.012 * sin(Float(time) * 1.6)
+        stage.turntable.simdScale = SIMD3<Float>(repeating: breath)
+
+        guard stage.rigged, stage.duration > 0 else { return }
         var now = Float(time).truncatingRemainder(dividingBy: stage.duration)
         if now < 0 { now += stage.duration }
         SCNTransaction.begin()

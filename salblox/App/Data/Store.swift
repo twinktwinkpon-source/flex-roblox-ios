@@ -56,6 +56,10 @@ final class Store: ObservableObject {
         if ModelFiles.exists {
             Task {
                 if await AvatarScene.prepare() { modelVersion = 1 }
+                if let saved = profile.animation {
+                    // the clip the character was playing last time: on the rig before the first frame
+                    await play(animation: saved, named: profile.animationName)
+                }
             }
         }
         needsName = stored == nil || profile.username.isEmpty
@@ -114,6 +118,7 @@ final class Store: ObservableObject {
                 Probe.say("firstRun: install failed \(error.localizedDescription)")
             }
             profile.definition = look.definition
+            if let idle = look.animations["Idle"] { await play(animation: idle, named: nil) }
         } else {
             Probe.say("firstRun: the wardrobe answer carried no look")
         }
@@ -303,6 +308,39 @@ final class Store: ObservableObject {
         for i in profile.items.indices { profile.items[i].wearing = keys.contains(profile.items[i].key) }
     }
 
+    // MARK: The animation
+
+    /// Put a clip on the character.
+    ///
+    /// The id is kept on the profile, so a relaunch plays the same animation without asking again, and
+    /// `modelVersion` is bumped so every live stage re-dresses with the new keys. The clip itself is
+    /// the service's reading of the animation asset — the phone never parses Roblox's binary.
+    func play(animation id: Int64, named name: String?) async {
+        guard let clip = await AnimationLibrary.shared.clip(id: id) else {
+            note("That animation couldn't be read, so the avatar keeps the one it has.")
+            return
+        }
+        adopt(clip, id: id, named: name ?? clip.name)
+    }
+
+    func play(animationBundle id: Int64, named name: String) async {
+        guard let clip = await AnimationLibrary.shared.clip(bundle: id) else {
+            note("That animation package couldn't be read. Try another one.")
+            return
+        }
+        adopt(clip, id: clip.assetId ?? id, named: name)
+    }
+
+    /// A skin that came with an animation brings it along: the service reports the idle asset id with
+    /// the look, and this is what makes "copy this avatar" copy its stance as well as its clothes.
+    private func adopt(_ clip: AnimationClip, id: Int64?, named name: String?) {
+        AvatarScene.setClip(clip)
+        profile.animation = id ?? clip.assetId
+        profile.animationName = name
+        modelVersion += 1
+        Probe.say("anim: playing \"\(name ?? "?")\" — \(clip.bones.count) bones, \(clip.duration) s, id=\(id.map(String.init) ?? "?")")
+    }
+
     // MARK: Avatar
 
     @discardableResult
@@ -349,12 +387,14 @@ final class Store: ObservableObject {
         // has to be on screen the moment the look lands, or the whole screen looks stuck.
         let wardrobe = Task<[Item], Never> { (try? await Roblox.wearing(user.id)) ?? [] }
         let t0 = Date()
+        var came: Look?
         func adopt(_ look: Look) async throws {
             try await install(look, since: t0)
             profile.definition = look.definition
             profile.drawn = drawSignature(profile.items, profile.definition)
             undone = []
             redone = []
+            came = look
         }
         do {
             try await adopt(Roblox.look(lookRequest(user: user.name)))
@@ -364,6 +404,9 @@ final class Store: ObservableObject {
             Roblox.forgetLook(lookRequest(user: user.name))
             try await adopt(Roblox.look(lookRequest(user: user.name)))
         }
+        // A skin with a stance of its own brings that too: the idle the service found on it, played on
+        // this rig, instead of the copy standing in a pose the original never had.
+        if let idle = came?.animations["Idle"] { await play(animation: idle, named: nil) }
         let items = await Self.within(12, wardrobe) ?? []
         if !items.isEmpty {
             profile.adopt(copiedItems: items)

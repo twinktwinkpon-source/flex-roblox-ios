@@ -8,6 +8,28 @@ public struct Look: Equatable, Sendable {
     public var textures: [String]
     public var drawingsLeft: Int?
     public var resetIn: Int
+    /// The avatar's own animation package, by locomotion slot ("Idle", "Walk", …) → asset id.
+    /// Roblox reports these as ordinary worn assets (types 48…55); the service pulls the idle out
+    /// so a copied skin keeps the animation it was wearing instead of silently losing it.
+    public var animations: [String: Int64]
+}
+
+/// One animation, exactly as the service reads it out of Roblox's asset: a key per bone, each
+/// `[time, x, y, z, qx, qy, qz, qw]` in studs and seconds, local to the bone's parent.
+public struct AnimationClip: Codable, Sendable, Equatable {
+    public struct Bone: Codable, Sendable, Equatable {
+        public var name: String
+        public var keys: [[Float]]
+    }
+    public var name: String?
+    public var duration: Float
+    public var loop: Bool
+    public var bones: [Bone]
+    public var assetId: Int64?
+
+    public var isPlayable: Bool { duration > 0 && bones.contains { $0.keys.count > 1 } }
+    /// Every bone the clip poses, so the view can tell an R15 clip from an R6 one before binding it.
+    public var boneNames: Set<String> { Set(bones.map(\.name)) }
 }
 
 extension Parse {
@@ -21,11 +43,40 @@ extension Parse {
         let budget = d["budget"] as? [String: Any]
         return Look(definition: String(decoding: definition, as: UTF8.self), image: d["image"] as? String,
                     obj: obj, mtl: mtl, textures: textures,
-                    drawingsLeft: (budget?["left"] as? Int).map { $0 / 2 }, resetIn: budget?["resetIn"] as? Int ?? 0)
+                    drawingsLeft: (budget?["left"] as? Int).map { $0 / 2 }, resetIn: budget?["resetIn"] as? Int ?? 0,
+                    animations: animations(in: body) ?? animations(in: d) ?? [:])
+    }
+
+    /// `{"animations": {"Idle": 2510235063}}` — inside the definition (an outfit carries it on) or
+    /// beside it (a live avatar answer). Anything else is ignored, never guessed.
+    public static func animations(in object: Any) -> [String: Int64]? {
+        let source = (object as? [String: Any])?["animations"] ?? object
+        guard let rows = source as? [String: Any] else { return nil }
+        var out: [String: Int64] = [:]
+        for (slot, value) in rows {
+            if let n = (value as? NSNumber)?.int64Value, n > 0 { out[slot] = n }
+        }
+        return out.isEmpty ? nil : out
     }
 
     public static func lookError(_ data: Data) -> String? {
         ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
+    }
+
+    /// `GET /anim` answers either the clip itself or `{"assetId":…, "name":…, "clip":{…}}`.
+    public static func clip(_ data: Data) -> AnimationClip? {
+        struct Wrapper: Decodable {
+            let assetId: Int64?
+            let name: String?
+            let clip: AnimationClip?
+        }
+        if let w = try? JSONDecoder().decode(Wrapper.self, from: data), let clip = w.clip, clip.isPlayable {
+            return clip
+        }
+        if let clip = try? JSONDecoder().decode(AnimationClip.self, from: data), clip.isPlayable {
+            return clip
+        }
+        return nil
     }
 }
 

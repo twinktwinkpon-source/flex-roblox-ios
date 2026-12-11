@@ -55,6 +55,10 @@ public struct Profile: Codable, Hashable, Sendable {
     public var chats: [String: [ChatLine]] = [:]    // by friend id
     public var definition: String?
     public var drawn: String?
+    /// The animation the character plays: the asset id the service read out of the avatar's own
+    /// package (or the one chosen in the Animations shelf), and the name to show for it.
+    public var animation: Int64?
+    public var animationName: String?
     public var idCounter = 0
     public var picturesAt: Double?
 

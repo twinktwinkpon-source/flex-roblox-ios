@@ -49,6 +49,13 @@ struct RemoteImage: View {
 }
 
 struct Shimmer: View {
+    /// More than a few of these on screen at once is what made the shop heavy: an endless animation
+    /// per unloaded tile is a display link each, and a shelf of thirty placeholder tiles was thirty of
+    /// them competing with the sheet's own drag. The first few still animate, the rest stand still
+    /// until their picture lands.
+    private static let most = 6
+    private static var live = 0
+
     static var animated: Bool {
         #if DEBUG
         return !ProcessInfo.processInfo.arguments.contains("-uitest")
@@ -57,6 +64,7 @@ struct Shimmer: View {
         #endif
     }
     @State private var moved = false
+    @State private var running = false
 
     var body: some View {
         GeometryReader { g in
@@ -66,8 +74,13 @@ struct Shimmer: View {
         }
         .clipped()
         .onAppear {
-            guard Self.animated else { return }
+            guard Self.animated, Self.live < Self.most else { return }
+            Self.live += 1
+            running = true
             withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { moved = true }
+        }
+        .onDisappear {
+            if running { Self.live = max(Self.live - 1, 0); running = false }
         }
     }
 }

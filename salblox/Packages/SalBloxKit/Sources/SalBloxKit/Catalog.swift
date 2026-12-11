@@ -12,15 +12,20 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
     public var limited: Bool?
     public var copied: Bool?
     public var kind: Int?
+    /// Roblox's bundle type for a bundle row: 1 = an avatar/body package, 2 = an animation package.
+    /// It is what tells a Korblox leg bundle from a walk animation in the same list.
+    public var bundleType: Int?
 
     public static let background = 92
     public var isBackground: Bool { kind == Item.background }
+    public var isAnimationBundle: Bool { bundle && bundleType == 2 }
 
     public init(id: Int64, bundle: Bool = false, name: String, creator: String = "Roblox", price: Int?,
-                thumb: String? = nil, wearing: Bool = false, creatorVerified: Bool? = nil, limited: Bool? = nil, kind: Int? = nil) {
+                thumb: String? = nil, wearing: Bool = false, creatorVerified: Bool? = nil, limited: Bool? = nil,
+                kind: Int? = nil, bundleType: Int? = nil) {
         self.id = id; self.bundle = bundle; self.name = name; self.creator = creator
         self.price = price; self.thumb = thumb; self.wearing = wearing; self.creatorVerified = creatorVerified
-        self.limited = limited; self.kind = kind
+        self.limited = limited; self.kind = kind; self.bundleType = bundleType
     }
 
     public func same(_ other: Item) -> Bool { id == other.id && bundle == other.bundle }
@@ -41,7 +46,7 @@ public enum Shelf: String, CaseIterable, Sendable {
     case animations = "Animations"
 
     public static func of(_ item: Item) -> Shelf {
-        if item.bundle { return .avatars }                      // whole avatars and body bundles
+        if item.bundle { return item.isAnimationBundle ? .animations : .avatars }
         switch item.kind ?? 0 {
         case 17, 18, 27...31, 41, 76...79: return .body
         case 2, 11, 12, 64...72: return .clothing
@@ -59,17 +64,36 @@ public struct Slot: Hashable, Sendable {
     public let shelf: Shelf
     public let kinds: Set<Int>
     public let taxonomy: String
+    /// Body packages (Korblox Deathspeaker, Rthro, …) are bundles, not assets: without this the
+    /// Full Body slot could never hold the very thing people mean by "a body", and Korblox's legs
+    /// had nowhere to be picked from.
+    public let takesBundles: Bool
+
+    public init(name: String, shelf: Shelf, kinds: Set<Int>, taxonomy: String, takesBundles: Bool = false) {
+        self.name = name; self.shelf = shelf; self.kinds = kinds; self.taxonomy = taxonomy; self.takesBundles = takesBundles
+    }
 
     public func holds(_ item: Item) -> Bool {
-        guard !item.bundle else { return false }
+        if item.bundle { return takesBundles && !item.isBackground }
         guard let kind = item.kind else { return shelf == .accessories && name == "Other" }
         return kinds.contains(kind)
     }
 
+    /// The single asset type this slot is about, when it is about one: that is what the shelf uses
+    /// to say "Left Leg" instead of the umbrella "Body".
+    public var exactKind: Int? { kinds.count == 1 ? kinds.first : nil }
+
     public static let all: [Slot] = [
-        Slot(name: "Full Body", shelf: .body, kinds: [27, 28, 29, 30, 31], taxonomy: "kfHzJwaNYM8s2CWRqYUhRa"),
-        Slot(name: "Hair", shelf: .body, kinds: [41], taxonomy: "d6a7M7r9MMrpf7z7VxW9ZS"),
+        Slot(name: "Full Body", shelf: .body, kinds: [27, 28, 29, 30, 31], taxonomy: "kfHzJwaNYM8s2CWRqYUhRa", takesBundles: true),
         Slot(name: "Head", shelf: .body, kinds: [17, 79, 18, 76, 77, 78], taxonomy: "s5NLP7BS9PRLKvUVca4XKg"),
+        Slot(name: "Hair", shelf: .body, kinds: [41], taxonomy: "d6a7M7r9MMrpf7z7VxW9ZS"),
+        // One slot per R15 part: choosing "Left Leg" shows the leg assets themselves (Korblox's own
+        // leg is assetType 30), which "Full Body" used to bury under five types at once.
+        Slot(name: "Torso", shelf: .body, kinds: [27], taxonomy: "mwkR3QvDBVzYk4o9RAVVa2"),
+        Slot(name: "Right Arm", shelf: .body, kinds: [28], taxonomy: "mwkR3QvDBVzYk4o9RAVVa2"),
+        Slot(name: "Left Arm", shelf: .body, kinds: [29], taxonomy: "mwkR3QvDBVzYk4o9RAVVa2"),
+        Slot(name: "Right Leg", shelf: .body, kinds: [31], taxonomy: "mwkR3QvDBVzYk4o9RAVVa2"),
+        Slot(name: "Left Leg", shelf: .body, kinds: [30], taxonomy: "mwkR3QvDBVzYk4o9RAVVa2"),
         Slot(name: "Build", shelf: .body, kinds: [], taxonomy: ""),
         Slot(name: "Skin", shelf: .body, kinds: [], taxonomy: ""),       // its colour
         Slot(name: "Top", shelf: .clothing, kinds: [64, 65], taxonomy: "pJ71PxerdfEuarTNRtSZYs"),
@@ -102,9 +126,12 @@ public struct ItemDetail: Equatable, Sendable {
     public var bundleType: Int?
 
     public var placement: String {
-        if item.bundle { return bundleType == 1 ? "Body | Full Body" : "Avatars" }
+        if item.bundle { return item.isAnimationBundle ? "Animations" : (bundleType == 1 ? "Body | Full Body" : "Avatars") }
         let shelf = Shelf.of(item)
-        guard let slot = shelf.slots.first(where: { $0.holds(item) }), slot.name != "Other" else { return shelf.rawValue }
+        // the narrowest slot that holds it: a Korblox leg is "Body | Left Leg", not "Body | Full Body"
+        let slot = shelf.slots.filter { $0.holds(item) && $0.name != "Other" }
+            .min { $0.kinds.count < $1.kinds.count }
+        guard let slot else { return shelf.rawValue }
         return "\(shelf.rawValue) | \(slot.name)"
     }
 }

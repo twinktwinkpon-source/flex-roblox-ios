@@ -69,6 +69,17 @@ final class SalBloxShots: XCTestCase {
                 }
             }
 
+            // The owner's rule: it may breathe, it may not swing from side to side. Breathing changes
+            // pixels on both halves of the figure; a roll moves one half and leaves the other, and a
+            // slide moves the whole silhouette the same way. So the change has to be balanced.
+            if let sides = pixelDiffSides(a, c, region: band), sides.left + sides.right > 200 {
+                let share = Double(min(sides.left, sides.right)) / Double(sides.left + sides.right)
+                note("idle balance: left \(sides.left) / right \(sides.right) — the smaller side is \(Int(share * 100))% of the motion")
+                if share < 0.30 {
+                    problems.append("the idle is one-sided (\(sides.left) px left, \(sides.right) px right): that is the character swaying, not breathing")
+                }
+            }
+
             // The stage must show a character, not an empty gradient: an empty band is one flat colour.
             if let stats = bandStats(a, region: band) {
                 note(String(format: "avatar band mean %.1f sd %.1f", stats.mean, stats.sd))
@@ -108,18 +119,23 @@ final class SalBloxShots: XCTestCase {
                 problems.append("no hittable tile on the shelf")
             }
             if handle.exists {
-                handle.tap(); sleep(2)
+                // Pull it like a finger would: a tap is not a sheet gesture, and the old check tapped.
+                // 320 pt is further than the travel to the 92 % edge, so the rubber band is exercised
+                // as well — past the end the sheet must still follow the finger a little, then settle.
+                let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -320)),
+                            withVelocity: .fast, thenHoldForDuration: 0.05)
+                sleep(2)
                 shot("05 shelf raised")
                 if let f = firstVisible(tiles) { note("raised: first tile \(r(f))") }
                 // 92 % of the screen: the sheet's top edge is the handle's own top, so the share of
-                // the screen below it is the share the owner asked to see filled. The floor is 90 %
-                // so a device a few points different does not fail on rounding, but 90.2 % — what a
-                // 24 pt edge floor produced — is short and gets flagged.
+                // the screen below it is the share the owner asked to see filled. The floor is 91.5 %
+                // — anything short of 92 % by more than half a point is the cap he complained about.
                 let sheetTop = handle.frame.minY - 8
                 let share = (screen.maxY - sheetTop) / screen.height
                 note(String(format: "raised sheet covers %.1f%% of the screen (top y=%.0f)", Double(share * 100), Double(sheetTop)))
-                if share < 0.90 {
-                    problems.append(String(format: "the raised sheet covers only %.0f%% of the screen", Double(share * 100)))
+                if share < 0.915 {
+                    problems.append(String(format: "the raised sheet covers only %.1f%% of the screen", Double(share * 100)))
                 }
             } else {
                 problems.append("no sheet handle")
@@ -152,6 +168,44 @@ final class SalBloxShots: XCTestCase {
             }
         } else {
             problems.append("the shop never served a tile (/search did not answer)")
+        }
+
+        // 4. Body parts. "Korblox — only the legs" came from a slot table that could not tell a leg
+        //    from a torso: the Body shelf now has one slot per R15 part, and both legs have to be on it.
+        sleep(2)
+        let customize = app.buttons["tab-Customize"]
+        if customize.waitForExistence(timeout: 30) {
+            customize.tap(); sleep(3)
+            let body = app.buttons["shelf-Body"]
+            if body.waitForExistence(timeout: 25) {
+                body.tap(); sleep(3)
+                shot("06 body parts")
+                let wanted = ["Full Body", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"]
+                let have = wanted.map { ($0, app.buttons["slot-\($0)"].exists) }
+                note("body slots: " + have.map { "\($0.0)\($0.1 ? " ok" : " MISSING")" }.joined(separator: ", "))
+                let missing = have.filter { !$0.1 }.map { $0.0 }
+                if !missing.isEmpty {
+                    problems.append("the Body shelf has no slot for \(missing.joined(separator: ", "))")
+                }
+            } else {
+                problems.append("the Body shelf never appeared (no shelf-Body button)")
+            }
+
+            // 5. Animations: the shelf has to say what is playing and offer packages to put on.
+            let animations = app.buttons["shelf-Animations"]
+            if animations.waitForExistence(timeout: 25) {
+                animations.tap(); sleep(8)
+                shot("07 animations")
+                let now = any("animationNow")
+                let choices = app.buttons.matching(identifier: "animationChoice")
+                note("animations: playing line=\(now.exists) packages=\(choices.count)")
+                if !now.exists { problems.append("the Animations shelf shows no playing line") }
+                if choices.count == 0 { problems.append("the Animations shelf listed no animation packages") }
+            } else {
+                problems.append("no Animations shelf tab")
+            }
+        } else {
+            problems.append("no Customize tab: the body part slots could not be checked")
         }
 
         let report = (["=== SalBlox shots run ==="] + notes + problems.map { "PROBLEM: " + $0 }).joined(separator: "\n")
@@ -231,6 +285,24 @@ final class SalBloxShots: XCTestCase {
         var changed = 0
         for i in 0..<min(ga.count, gb.count) where abs(Int(ga[i]) - Int(gb[i])) > 8 { changed += 1 }
         return (changed, ga.count)
+    }
+
+    /// Changed pixels on the left and on the right half of a region: a figure that breathes changes
+    /// both halves, one that sways changes mostly one.
+    private func pixelDiffSides(_ a: XCUIScreenshot, _ b: XCUIScreenshot, region: CGRect) -> (left: Int, right: Int)? {
+        let scale: CGFloat = 1.0 / 3
+        guard let ga = gray(a, region: region, scale: scale), let gb = gray(b, region: region, scale: scale) else { return nil }
+        let w = max(Int(region.width * scale), 2), h = max(Int(region.height * scale), 2)
+        guard w * h <= min(ga.count, gb.count) else { return nil }
+        var left = 0, right = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * w + x
+                guard abs(Int(ga[i]) - Int(gb[i])) > 8 else { continue }
+                if x < w / 2 { left += 1 } else { right += 1 }
+            }
+        }
+        return (left, right)
     }
 
     /// Mean brightness and standard deviation of a region: a drawn character has structure, an empty
