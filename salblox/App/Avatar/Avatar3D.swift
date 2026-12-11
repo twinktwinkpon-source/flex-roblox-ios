@@ -71,13 +71,36 @@ enum ModelFiles {
             try files.createDirectory(at: fresh, withIntermediateDirectories: true)
             // a.obj/a.mtl are the character; a texture that will not come is a flat-colour part, not a
             // missing avatar — one dead link must never cost the whole screen.
-            for (n, link) in ([look.obj, look.mtl] + look.textures).enumerated() {
-                guard let url = URL(string: link) else { throw BloxError.said("The avatar service sent a model the app can't read.") }
-                do {
-                    try await Roblox.fetch(url).write(to: fresh.appendingPathComponent(url.lastPathComponent))
-                } catch {
-                    if n >= 2 { continue }
-                    throw error
+            //
+            // Six at a time, not one after the other: a layered outfit names a dozen textures and the
+            // service is a round trip away, so the serial loop was most of the wait between tapping a
+            // skin and seeing it. The first two (the body itself) are still fatal; a texture is not.
+            var seen = Set<String>()
+            let targets: [(n: Int, url: URL)] = try ([look.obj, look.mtl] + look.textures).enumerated().map { n, link in
+                guard let url = URL(string: link) else {
+                    throw BloxError.said("The avatar service sent a model the app can't read.")
+                }
+                return (n, url)
+            }.filter { seen.insert($0.url.lastPathComponent).inserted }
+            let lane = 6
+            for start in stride(from: 0, to: targets.count, by: lane) {
+                let batch = Array(targets[start..<min(start + lane, targets.count)])
+                var failure: Error?
+                var got: [(name: String, html: Data)] = []
+                await withTaskGroup(of: (Int, String, Data?).self) { group in
+                    for t in batch {
+                        group.addTask {
+                            (t.n, t.url.lastPathComponent, try? await Roblox.fetch(t.url))
+                        }
+                    }
+                    for await (n, name, data) in group {
+                        if let data { got.append((name, data)) }
+                        else if n < 2 { failure = BloxError.said("The avatar service sent a model the app can't read.") }
+                    }
+                }
+                if let failure { throw failure }
+                for file in got {
+                    try file.html.write(to: fresh.appendingPathComponent(file.name))
                 }
             }
             files.createFile(atPath: fresh.appendingPathComponent("done").path, contents: Data())
@@ -97,7 +120,9 @@ enum ModelFiles {
         return !unchanged
     }
 
-    /// Three outfits is plenty of history on a phone; the service sweeps its own copies after two days.
+    /// A shelf of try-ons is what a phone does: keeping the last ten outfits on disk means flipping
+    /// between the skins you just compared costs no network at all, where three sent the fourth tap
+    /// back to the renderer. The service sweeps its own copies after two days either way.
     private static func prune(keeping newest: String) {
         let files = FileManager.default
         guard let names = try? files.contentsOfDirectory(atPath: root.path) else { return }
@@ -108,7 +133,7 @@ enum ModelFiles {
                 return (name, when)
             }
             .sorted { $0.1 > $1.1 }
-        for (name, _) in folders.dropFirst(2) {
+        for (name, _) in folders.dropFirst(9) {
             try? files.removeItem(at: root.appendingPathComponent(name))
         }
     }
@@ -219,6 +244,117 @@ struct AvatarModel: @unchecked Sendable {
     let hi: SIMD3<Float>
 }
 
+/// The parse, on disk.
+///
+/// `splitObj` walks the whole 5 MB OBJ — on an Intel simulator it is the slowest thing this screen
+/// does, and on a phone it is the difference between a skin appearing and a beat of nothing. The
+/// outfit folder is content-addressed (its name is a hash of the worn asset ids plus the model's own
+/// URLs), so the parse of a folder can never go stale: written once beside `a.obj`, it is read back
+/// as one flat block of floats. That is the per-assetId parse cache the picker was missing; a folder
+/// without a readable `p.bin` is parsed the old way and cached for next launch.
+enum ModelBinary {
+    static let name = "p.bin"
+    private static let magic = Array("SBMC1".utf8)
+
+    static func write(_ model: AvatarModel, to folder: URL) {
+        var head = magic
+        var floats: [Float] = []
+        func u32(_ n: Int) { var v = UInt32(truncatingIfNeeded: n).littleEndian; withUnsafeBytes(of: &v) { head += $0 } }
+        func text(_ s: String) { let t = Array(s.utf8); u32(t.count); head += t }
+        u32(model.parts.count)
+        for p in model.parts {
+            text(p.name); text(p.material); u32(p.corners)
+            floats += p.positions; floats += p.normals; floats += p.uvs
+            for i in 0..<3 { floats.append(p.lo[i]) }
+            for i in 0..<3 { floats.append(p.hi[i]) }
+        }
+        let mats = model.materials.sorted { $0.key < $1.key }
+        u32(mats.count)
+        for (key, m) in mats {
+            text(key); text(m.texture ?? ""); u32(m.texture == nil ? 0 : 1)
+            for i in 0..<3 { floats.append(i < m.colour.count ? m.colour[i] : 1) }
+        }
+        var data = Data(head)
+        floats.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            data.append(UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self), count: buf.count * 4)
+        }
+        try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
+    }
+
+    /// Defensive on purpose: any inconsistency answers nil and the caller parses the OBJ instead. A
+    /// cache that is wrong must never cost a character.
+    static func read(_ folder: URL) -> AvatarModel? {
+        guard let raw = try? Data(contentsOf: folder.appendingPathComponent(name)), raw.count > 9 else { return nil }
+        let bytes = [UInt8](raw)
+        guard bytes.count > 5, Array(bytes[0..<5]) == magic else { return nil }
+        var at = 5
+        func u32() -> Int? {
+            guard at + 4 <= bytes.count else { return nil }
+            let v = UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8 | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3]) << 24
+            at += 4
+            return Int(v)
+        }
+        func text() -> String? {
+            guard let n = u32(), n >= 0, at + n <= bytes.count else { return nil }
+            defer { at += n }
+            return String(bytes: bytes[at..<at + n], encoding: .utf8)
+        }
+        guard let count = u32(), count >= 0, count <= 512 else { return nil }
+        var names: [(name: String, material: String, corners: Int)] = []
+        for _ in 0..<count {
+            guard let n = text(), let m = text(), let c = u32(), c >= 3, c <= 4_000_000 else { return nil }
+            names.append((n, m, c))
+        }
+        guard let matCount = u32(), matCount >= 0, matCount <= 512 else { return nil }
+        var matHeads: [(key: String, texture: String?, hasTexture: Bool)] = []
+        for _ in 0..<matCount {
+            guard let key = text(), let tex = text(), let has = u32() else { return nil }
+            matHeads.append((key, tex.isEmpty ? nil : tex, has == 1))
+        }
+        guard at <= bytes.count, (bytes.count - at) % 4 == 0 else { return nil }
+        var floats = [Float](repeating: 0, count: (bytes.count - at) / 4)
+        floats.withUnsafeMutableBytes { dst in
+            guard let to = dst.baseAddress else { return }
+            bytes.withUnsafeBytes { src in
+                if let from = src.baseAddress?.advanced(by: at) { to.copyMemory(from: from, byteCount: dst.count) }
+            }
+        }
+        var cursor = 0
+        func take(_ n: Int) -> [Float]? {
+            guard n >= 0, cursor + n <= floats.count else { return nil }
+            defer { cursor += n }
+            return Array(floats[cursor..<cursor + n])
+        }
+        var parts: [ObjGroup] = []
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for head in names {
+            let c = head.corners
+            guard let pos = take(c * 3), let norm = take(c * 3), let uv = take(c * 2),
+                  let low = take(3), let high = take(3) else { return nil }
+            var part = ObjGroup(name: head.name)
+            part.material = head.material
+            part.positions = pos
+            part.normals = norm
+            part.uvs = uv
+            part.lo = SIMD3<Float>(low[0], low[1], low[2])
+            part.hi = SIMD3<Float>(high[0], high[1], high[2])
+            lo = simd_min(lo, part.lo)
+            hi = simd_max(hi, part.hi)
+            parts.append(part)
+        }
+        var materials: [String: MeshMaterial] = [:]
+        for head in matHeads {
+            guard let colour = take(3) else { return nil }
+            materials[head.key] = MeshMaterial(texture: head.hasTexture ? head.texture : nil,
+                                               colour: colour)
+        }
+        guard !parts.isEmpty else { return nil }
+        return AvatarModel(parts: parts, materials: materials, pictures: [:], lo: lo, hi: hi)
+    }
+}
+
 // MARK: - the rig
 
 /// The R15 skeleton and the keyframes, both taken from Roblox itself (`assetdelivery`).
@@ -249,13 +385,28 @@ enum R15 {
         "LeftElbow": "LeftLowerArm", "RightElbow": "RightLowerArm",
     ]
 
+    /// "Left Arm", "left_arm" and "LeftArm" are one bone. R6 clips — and the R6 packs the Animations
+    /// shelf itself lists — name the limbs `Left Arm` / `Right Leg`, while an R15 rig says
+    /// `LeftUpperArm` / `RightUpperLeg`; a name that only matched with its spaces left in animated
+    /// nothing at all, silently, which is exactly the "copied skin has no animation" symptom.
+    static let bySquashed: [String: String] = {
+        var out: [String: String] = [:]
+        for name in bones { out[squash(name)] = name }
+        for (alias, name) in aliases { out[squash(alias)] = name }
+        return out
+    }()
+
+    static func squash(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+    }
+
     static func canonical(_ raw: String) -> String {
         let name = raw.trimmingCharacters(in: .whitespaces)
         if bones.contains(name) { return name }
-        if let alias = aliases[name] { return alias }
-        let squashed = name.replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "_", with: "").lowercased()
-        return bones.first { $0.lowercased() == squashed } ?? name
+        return bySquashed[squash(name)] ?? name
     }
 }
 
@@ -595,18 +746,32 @@ enum AvatarScene {
 
     /// The whole parse, off the main thread: the OBJ text, its groups, the MTL and the textures.
     private nonisolated static func parse(_ folder: URL) -> AvatarModel? {
+        // A folder that has already been parsed costs a read of `p.bin`, not another walk over the
+        // OBJ. Textures stay as files beside the model; they are small and are read either way.
+        if let kept = ModelBinary.read(folder) {
+            Probe.say("model: \(folder.lastPathComponent.prefix(18)) parse from p.bin (\(kept.parts.count) parts)")
+            return AvatarModel(parts: kept.parts, materials: kept.materials,
+                               pictures: pictures(folder, kept.materials), lo: kept.lo, hi: kept.hi)
+        }
         guard let obj = try? String(contentsOf: folder.appendingPathComponent("a.obj"), encoding: .utf8) else { return nil }
         let groups = splitObj(obj)
         guard !groups.isEmpty else { return nil }
         let materials = (try? String(contentsOf: folder.appendingPathComponent("a.mtl"), encoding: .utf8)).map(parseMtl) ?? [:]
-        var pictures: [String: UIImage] = [:]
-        for file in Set(materials.values.compactMap(\.texture)) {
-            if let data = try? Data(contentsOf: folder.appendingPathComponent(file)) { pictures[file] = UIImage(data: data) }
-        }
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         for g in groups { lo = simd_min(lo, g.lo); hi = simd_max(hi, g.hi) }
-        return AvatarModel(parts: groups, materials: materials, pictures: pictures, lo: lo, hi: hi)
+        let model = AvatarModel(parts: groups, materials: materials, pictures: pictures(folder, materials), lo: lo, hi: hi)
+        ModelBinary.write(model, to: folder)          // next launch (or a re-copy) reads it back
+        return model
+    }
+
+    /// The pictures the model's materials name, off the main thread.
+    private nonisolated static func pictures(_ folder: URL, _ materials: [String: MeshMaterial]) -> [String: UIImage] {
+        var out: [String: UIImage] = [:]
+        for file in Set(materials.values.compactMap(\.texture)) {
+            if let data = try? Data(contentsOf: folder.appendingPathComponent(file)) { out[file] = UIImage(data: data) }
+        }
+        return out
     }
 
     static func prepare() async -> Bool {
@@ -706,9 +871,21 @@ enum AvatarScene {
         var seconds: Float = 0
         var label = ""
         var chosenClip = false
-        if let chosen = AvatarScene.clip, chosen.isPlayable, !names.isEmpty,
-           chosen.boneNames.intersection(names).count >= 10 {
-            tracks = chosen.bones.map { AvatarRig.Track(name: R15.canonical($0.name), parent: nil, keys: $0.keys) }
+        // A picked clip is played when enough of its tracks land on this rig — four bones is a pose
+        // you can see (an R6 idle poses six), and demanding ten silently dropped every R6 pack and
+        // every clip that names a few bones differently, leaving the owner's pick on screen as the
+        // stance it was supposed to replace.
+        let posed: [AvatarRig.Track] = AvatarScene.clip.map { clip in
+            clip.isPlayable && !names.isEmpty
+                ? clip.bones.compactMap { track -> AvatarRig.Track? in
+                    let name = R15.canonical(track.name)
+                    guard names.contains(name), track.keys.count > 1 else { return nil }
+                    return AvatarRig.Track(name: name, parent: nil, keys: track.keys)
+                }
+                : []
+        } ?? []
+        if let chosen = AvatarScene.clip, posed.count >= 4 {
+            tracks = posed
             seconds = chosen.duration
             label = chosen.name ?? "chosen animation"
             chosenClip = true

@@ -351,6 +351,28 @@ final class Store: ObservableObject {
         adopt(clip, id: id, named: name ?? clip.name)
     }
 
+    /// Back to the stance this build ships with — the way out of any pick, and what the Animations
+    /// shelf's "Rthro idle" row sets.
+    func restoreIdle() {
+        AvatarScene.setClip(nil)
+        profile.animation = nil
+        profile.animationName = nil
+        modelVersion += 1
+        Probe.say("anim: back to the build's own Rthro idle")
+    }
+
+    /// What a look brought with it: the idle if it has one, else the first locomotion slot it names.
+    ///
+    /// Runs as its own task, never awaited by the caller: reading a clip is a service round trip and
+    /// the copy of a skin must not wait behind it (that read is what held the spinner for forty
+    /// seconds when the animation host was slow).
+    private func adoptSkinAnimation(_ slots: [String: Int64]) {
+        let order = ["Idle", "Run", "Walk", "Jump", "Fall", "Swim", "Climb", "Death"]
+        guard let pick = order.compactMap({ slot in slots[slot].map { (slot, $0) } }).first else { return }
+        Probe.say("anim: the look carries \(pick.0) (\(pick.1)) — reading it")
+        Task { [weak self] in await self?.play(animation: pick.1, named: pick.0) }
+    }
+
     func play(animationBundle id: Int64, named name: String) async {
         guard let clip = await AnimationLibrary.shared.clip(bundle: id) else {
             note("That animation package couldn't be read. Try another one.")
@@ -433,8 +455,9 @@ final class Store: ObservableObject {
             try await adopt(Roblox.look(lookRequest(user: user.name)))
         }
         // A skin with a stance of its own brings that too: the idle the service found on it, played on
-        // this rig, instead of the copy standing in a pose the original never had.
-        if let idle = came?.animations["Idle"] { await play(animation: idle, named: nil) }
+        // this rig, instead of the copy standing in a pose the original never had. Started, not
+        // awaited — the clip is a second round trip and the copy must not hang on it.
+        if let carried = came?.animations, !carried.isEmpty { adoptSkinAnimation(carried) }
         let items = await Self.within(12, wardrobe) ?? []
         if !items.isEmpty {
             profile.adopt(copiedItems: items)
@@ -502,10 +525,7 @@ final class Store: ObservableObject {
         // definition; this is what makes a copied skin keep the way it stands instead of borrowing
         // ours. Only applied when nothing has been chosen, so a picked clip is never overridden.
         if look.animations != lookAnimations { lookAnimations = look.animations }
-        if profile.animation == nil, let idle = look.animations["Idle"] {
-            Probe.say("anim: the look carries its own idle (\(idle)) — applying it")
-            Task { await self.play(animation: idle, named: nil) }
-        }
+        if profile.animation == nil, !look.animations.isEmpty { adoptSkinAnimation(look.animations) }
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,
            let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {

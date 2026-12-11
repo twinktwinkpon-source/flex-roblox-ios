@@ -28,6 +28,13 @@ public struct Mesh: Equatable, Sendable {
 public struct MeshMaterial: Equatable, Sendable {
     public var texture: String?             // a file beside the model
     public var colour: [Float]
+
+    /// Explicit, because the app reads a parsed model back from disk (`App/Avatar/Avatar3D.swift`)
+    /// and has to rebuild these: a public struct's memberwise initialiser is internal to this module.
+    public init(texture: String? = nil, colour: [Float] = [1, 1, 1]) {
+        self.texture = texture
+        self.colour = colour
+    }
 }
 
 public func parseObj(_ text: String) -> Mesh {

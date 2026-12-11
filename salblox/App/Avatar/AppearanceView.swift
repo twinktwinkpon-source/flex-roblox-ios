@@ -1057,6 +1057,13 @@ struct AppearanceView: View {
                 Text(store.profile.animationName ?? "Rthro idle").font(.builder(15.5, .medium)).lineLimit(1)
                 Text(store.profile.animation.map { "Animation asset \($0)" } ?? "The stance this build ships with")
                     .font(.builder(12.5)).foregroundStyle(Color.faint).lineLimit(1)
+                // What is actually bound to the skeleton — the clip the service read, not the name the
+                // shelf printed: a copied skin's own idle is a real KeyframeSequence with its own bones
+                // and length, and this is the line that says it arrived and loops.
+                if let clip = AvatarScene.clip {
+                    Text("\(clip.bones.count) bones · \(Int(clip.duration.rounded())) s · \(clip.loop ? "loops" : "one shot")")
+                        .font(.builder(11.5)).foregroundStyle(Color.faint).lineLimit(1)
+                }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.tile, in: RoundedRectangle(cornerRadius: 10))
@@ -1092,6 +1099,21 @@ struct AppearanceView: View {
             }
 
             Text("Animation packages").font(.builder(20, .bold)).frame(height: 24).padding(.top, 22)
+            // The way out of a pick: any package can be put on, so the stance the build ships with
+            // has to be one of the choices as well, not a state you can only get back by relaunching.
+            Button { store.restoreIdle() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: store.profile.animation == nil ? "checkmark" : "arrow.uturn.backward")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Rthro idle").font(.builder(13.5))
+                    Text("the stance this build ships with").font(.builder(11.5)).foregroundStyle(Color.faint)
+                }
+                .foregroundStyle(store.profile.animation == nil ? Color.ink : Color.faint)
+                .padding(.horizontal, 11).frame(height: 30)
+                .background(Color.tile, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .accessibilityIdentifier("animationReset")
+            .accessibilityLabel(store.profile.animation == nil ? "Rthro idle, playing" : "Rthro idle")
             if animationChoices.isEmpty {
                 ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 18)
             } else {
