@@ -141,6 +141,15 @@ final class SalBloxShots: XCTestCase {
                 problems.append("no sheet handle")
             }
 
+            // 2b. Back down before touching the header again: the next checks tap the segmented
+            //     control and the shelf tabs, and the raised edge is not where they live.
+            if handle.exists {
+                let down = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                down.press(forDuration: 0.2, thenDragTo: down.withOffset(CGVector(dx: 0, dy: 320)),
+                           withVelocity: .fast, thenHoldForDuration: 0.05)
+                sleep(2)
+            }
+
             // 3. The art inside the tiles: a loaded product image has structure, an empty tile is a
             //    flat rectangle. Every visible tile's picture area is read from the shot itself and
             //    most of them must have structure — a shelf of placeholders means the picture never
@@ -176,6 +185,10 @@ final class SalBloxShots: XCTestCase {
         let customize = app.buttons["tab-Customize"]
         if customize.waitForExistence(timeout: 30) {
             customize.tap(); sleep(3)
+            if !app.buttons["shelf-Body"].waitForExistence(timeout: 12) {
+                note("customize: the first tap did not switch the shelf — tapping again")
+                customize.tap(); sleep(3)
+            }
             let body = app.buttons["shelf-Body"]
             if body.waitForExistence(timeout: 25) {
                 body.tap(); sleep(3)
@@ -194,9 +207,13 @@ final class SalBloxShots: XCTestCase {
                 let leftLeg = app.buttons["slot-Left Leg"]
                 if leftLeg.exists {
                     // The slot strip scrolls too: Left Leg sits past the right edge of the screen.
+                    // `isHittable` must NOT be asked on an off-screen element — it raises
+                    // "Activation point invalid and no suggested hit points" and kills the run — so the
+                    // scroll is decided by the frame.
+                    let strip = app.scrollViews["slotRow"]
                     var walks = 0
-                    while !leftLeg.isHittable, walks < 4 {
-                        app.scrollViews["slotRow"].swipeLeft()
+                    while leftLeg.frame.maxX > app.windows.firstMatch.frame.maxX - 8, walks < 4, strip.exists {
+                        strip.swipeLeft()
                         sleep(1)
                         walks += 1
                     }
@@ -224,10 +241,12 @@ final class SalBloxShots: XCTestCase {
             let animations = app.buttons["shelf-Animations"]
             if animations.waitForExistence(timeout: 25) {
                 // The shelf strip is a horizontal scroller: the last tab is past the right edge of
-                // the screen and tapping it there raises "Activation point invalid".
+                // the screen and tapping it there raises "Activation point invalid". Judged by the
+                // frame, never by `isHittable` on an element that is off screen.
+                let strip = app.scrollViews["shelfTabs"]
                 var tries = 0
-                while !animations.isHittable, tries < 3 {
-                    app.scrollViews["shelfTabs"].swipeLeft()
+                while animations.frame.maxX > app.windows.firstMatch.frame.maxX - 8, tries < 4, strip.exists {
+                    strip.swipeLeft()
                     sleep(1)
                     tries += 1
                 }
