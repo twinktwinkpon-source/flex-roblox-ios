@@ -83,7 +83,7 @@ final class Store: ObservableObject {
                 if await AvatarScene.prepare() { modelVersion = 1 }
                 if let saved = profile.animation {
                     // the clip the character was playing last time: on the rig before the first frame
-                    await play(animation: saved, named: profile.animationName)
+                    await play(animation: saved, named: profile.animationName, picked: profile.animationPicked)
                 }
             }
         }
@@ -143,7 +143,8 @@ final class Store: ObservableObject {
                 Probe.say("firstRun: install failed \(error.localizedDescription)")
             }
             profile.definition = look.definition
-            if let idle = look.animations["Idle"] { await play(animation: idle, named: nil) }
+            // the stance the account was wearing is played by `install` above — one path for it, so a
+            // first run and a later copy behave the same.
         } else {
             Probe.say("firstRun: the wardrobe answer carried no look")
         }
@@ -343,12 +344,15 @@ final class Store: ObservableObject {
     /// The id is kept on the profile, so a relaunch plays the same animation without asking again, and
     /// `modelVersion` is bumped so every live stage re-dresses with the new keys. The clip itself is
     /// the service's reading of the animation asset — the phone never parses Roblox's binary.
-    func play(animation id: Int64, named name: String?) async {
+    /// `picked` records that a person tapped this row on the shelf: the next skin that carries a
+    /// stance of its own must not take it away. A stance that arrived with a copied skin keeps it
+    /// `false`, which is what lets a second copy bring its own idle instead of the first one staying.
+    func play(animation id: Int64, named name: String?, picked: Bool = false) async {
         guard let clip = await AnimationLibrary.shared.clip(id: id) else {
             note("That animation couldn't be read, so the avatar keeps the one it has.")
             return
         }
-        adopt(clip, id: id, named: name ?? clip.name)
+        adopt(clip, id: id, named: name ?? clip.name, picked: picked)
     }
 
     /// Back to the stance this build ships with — the way out of any pick, and what the Animations
@@ -357,20 +361,24 @@ final class Store: ObservableObject {
         AvatarScene.setClip(nil)
         profile.animation = nil
         profile.animationName = nil
+        profile.animationPicked = false
         modelVersion += 1
         Probe.say("anim: back to the build's own Rthro idle")
     }
 
-    /// What a look brought with it: the idle if it has one, else the first locomotion slot it names.
+    /// The stance a look brought with it, played if it is not already on the rig.
     ///
-    /// Runs as its own task, never awaited by the caller: reading a clip is a service round trip and
-    /// the copy of a skin must not wait behind it (that read is what held the spinner for forty
-    /// seconds when the animation host was slow).
-    private func adoptSkinAnimation(_ slots: [String: Int64]) {
+    /// Only a hand pick outranks it: copying skin A and then skin B has to play B's idle, which is
+    /// exactly what the old `profile.animation == nil` gate refused to do. Re-installing the same
+    /// outfit (a hat on top, a sheet re-opened) compares ids first, so the clip is never restarted.
+    private func adoptCarriedStance(_ slots: [String: Int64]) {
+        guard !profile.animationPicked else { return }
         let order = ["Idle", "Run", "Walk", "Jump", "Fall", "Swim", "Climb", "Death"]
         guard let pick = order.compactMap({ slot in slots[slot].map { (slot, $0) } }).first else { return }
+        guard profile.animation != pick.1 else { return }
         Probe.say("anim: the look carries \(pick.0) (\(pick.1)) — reading it")
-        Task { [weak self] in await self?.play(animation: pick.1, named: pick.0) }
+        let id = pick.1, name = pick.0
+        Task { [weak self] in await self?.play(animation: id, named: name) }
     }
 
     func play(animationBundle id: Int64, named name: String) async {
@@ -378,17 +386,18 @@ final class Store: ObservableObject {
             note("That animation package couldn't be read. Try another one.")
             return
         }
-        adopt(clip, id: clip.assetId ?? id, named: name)
+        adopt(clip, id: clip.assetId ?? id, named: name, picked: true)
     }
 
     /// A skin that came with an animation brings it along: the service reports the idle asset id with
     /// the look, and this is what makes "copy this avatar" copy its stance as well as its clothes.
-    private func adopt(_ clip: AnimationClip, id: Int64?, named name: String?) {
+    private func adopt(_ clip: AnimationClip, id: Int64?, named name: String?, picked: Bool) {
         AvatarScene.setClip(clip)
         profile.animation = id ?? clip.assetId
         profile.animationName = name
+        profile.animationPicked = picked
         modelVersion += 1
-        Probe.say("anim: playing \"\(name ?? "?")\" — \(clip.bones.count) bones, \(clip.duration) s, id=\(id.map(String.init) ?? "?")")
+        Probe.say("anim: playing \"\(name ?? "?")\" — \(clip.bones.count) bones, \(clip.duration) s, id=\(id.map(String.init) ?? "?"), picked=\(picked)")
     }
 
     // MARK: Avatar
@@ -457,7 +466,7 @@ final class Store: ObservableObject {
         // A skin with a stance of its own brings that too: the idle the service found on it, played on
         // this rig, instead of the copy standing in a pose the original never had. Started, not
         // awaited — the clip is a second round trip and the copy must not hang on it.
-        if let carried = came?.animations, !carried.isEmpty { adoptSkinAnimation(carried) }
+        if let carried = came?.animations { adoptCarriedStance(carried) }
         let items = await Self.within(12, wardrobe) ?? []
         if !items.isEmpty {
             profile.adopt(copiedItems: items)
@@ -522,10 +531,11 @@ final class Store: ObservableObject {
         modelVersion += 1
         Probe.say("wear t3 stage \(Probe.ms(t0))")
         // The look's own animations travel with it. The service already read them out of the outfit
-        // definition; this is what makes a copied skin keep the way it stands instead of borrowing
-        // ours. Only applied when nothing has been chosen, so a picked clip is never overridden.
+        // definition — that is now how a WORN skin brings its stance too (the server reads the
+        // animation assets 48–55 out of the set that was put on, not just out of a copied avatar).
+        // A hand pick outranks them; a different skin's stance replaces the previous one.
         if look.animations != lookAnimations { lookAnimations = look.animations }
-        if profile.animation == nil, !look.animations.isEmpty { adoptSkinAnimation(look.animations) }
+        adoptCarriedStance(look.animations)
         var picture: Data?
         if let link = look.image, let url = URL(string: link), !Self.photographs,
            let data = try? await Roblox.fetch(url), UIImage(data: data) != nil {

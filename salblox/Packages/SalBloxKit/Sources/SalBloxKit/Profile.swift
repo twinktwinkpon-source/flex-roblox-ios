@@ -59,6 +59,10 @@ public struct Profile: Codable, Hashable, Sendable {
     /// package (or the one chosen in the Animations shelf), and the name to show for it.
     public var animation: Int64?
     public var animationName: String?
+    /// True when a person tapped a clip on the Animations shelf. A stance that arrived with a skin
+    /// leaves it false, so the next skin copied can bring its own idle; a hand pick survives copies
+    /// until the person picks another or goes back to Rthro.
+    public var animationPicked = false
     public var idCounter = 0
     public var picturesAt: Double?
 

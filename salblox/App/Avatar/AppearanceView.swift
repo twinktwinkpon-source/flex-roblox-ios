@@ -1083,7 +1083,7 @@ struct AppearanceView: View {
                             let id = store.lookAnimations[name] ?? 0
                             let on = store.profile.animation == id
                             Button {
-                                Task { await store.play(animation: id, named: name) }
+                                Task { await store.play(animation: id, named: name, picked: true) }
                             } label: {
                                 Text(name).font(.builder(13.5)).lineLimit(1)
                                     .padding(.horizontal, 11).frame(height: 28)
