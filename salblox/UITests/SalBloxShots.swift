@@ -176,6 +176,30 @@ final class SalBloxShots: XCTestCase {
                 sleep(2)
             }
 
+            // 2c. The pull the owner could not find ("до конца шторку не могу отпустить"): drag the
+            //     ITEMS, not the handle, up from the top of the list — the sheet has to follow. Before
+            //     this, every upward drag on the grid was handed to the scroll and the sheet never
+            //     moved, so a finger on the items could not raise it at all.
+            if handle.exists, let first = firstVisible(tiles) {
+                let window = app.windows.firstMatch
+                let grab = window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: first.midX, dy: first.midY))
+                let restLow = handle.frame.minY
+                grab.press(forDuration: 0.15, thenDragTo: grab.withOffset(CGVector(dx: 0, dy: -240)),
+                           withVelocity: .fast, thenHoldForDuration: 0.05)
+                sleep(2)
+                let lifted = restLow - handle.frame.minY
+                note(String(format: "list pull: the sheet rose %.0f pt from a drag on the items", Double(lifted)))
+                if lifted < 120 {
+                    problems.append(String(format: "dragging the items up lifted the sheet only %.0f pt — the grid still owns every upward drag", Double(lifted)))
+                }
+                shot("05b list pull")
+                let back = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                back.press(forDuration: 0.2, thenDragTo: back.withOffset(CGVector(dx: 0, dy: 320)),
+                           withVelocity: .fast, thenHoldForDuration: 0.05)
+                sleep(2)
+            }
+
             // 3. The art inside the tiles: a loaded product image has structure, an empty tile is a
             //    flat rectangle. Every visible tile's picture area is read from the shot itself and
             //    most of them must have structure — a shelf of placeholders means the picture never

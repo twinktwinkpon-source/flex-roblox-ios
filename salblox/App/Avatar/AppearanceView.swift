@@ -109,7 +109,10 @@ struct AppearanceView: View {
             // starts above the screen contributes nothing to the rise: clamped at 0, the raised edge
             // is then measured from its top, which is the best any layout can do.
             let containerY = geo.frame(in: .global).minY
-            let rise = max(screenH * 0.08 - max(containerY, 0), 0)
+            // The owner's "до конца": the sheet's top now goes to the container's own top edge, with
+            // no 8 % inset eating the last stretch — the raised edge is the highest line this layout
+            // has to give (the status bar above it is not part of the container).
+            let rise: CGFloat = 0
             let maxLift = max(rest - rise, rest - 60)
             let top = rest - lift
             // 0 at rest, 1 with the sheet at its top edge — this is what the camera answers to.
@@ -183,6 +186,13 @@ struct AppearanceView: View {
         ZStack(alignment: .top) {
             studio.ignoresSafeArea(edges: .top)
             BackdropPicture().ignoresSafeArea(edges: .top)
+            // The original's wash is light, and this app's chrome is white: a short fade from the
+            // page colour keeps the menu, the segmented control and the purse readable over it
+            // instead of inventing a different backdrop behind them.
+            LinearGradient(colors: [Color.bg.opacity(0.62), Color.bg.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 96).frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
             // `covered` is the band the resting shelf sits over: the character is framed inside
             // what is actually visible instead of having its feet drawn behind the handle strip.
             // The camera pulls back as the sheet rises (`grown` 0…1), so the character the owner
@@ -210,21 +220,26 @@ struct AppearanceView: View {
         .clipped()
     }
 
-    /// The soft studio the original paints behind the character: one flat wash with a single broad
-    /// light in it, and nothing else — no cube, no podium, no black sheet of glass. Dark theme is a
-    /// dark grey (#3E4045 → #232428), never black: a black field around a standing figure reads as
-    /// a hole punched in the page, which is what the owner called "чёрный план". The light branch is
-    /// written out too, so the stage follows the scheme if it is ever switched. A worn backdrop still
-    /// covers all of it (`BackdropPicture` sits on top).
+    /// The background the original paints behind a character.
+    ///
+    /// Taken from the avatar page itself, not invented: the mirror serves the page's own asset
+    /// (`rbxassets/_next/static/media/avatar-upsell-background.svg`), a 300×300 radial wash centred
+    /// at (105, 36.3) running #FCEDB8 → #DFC496 → #C39D76 → #B98E6A → #987251 → #836041 — a warm
+    /// cream light behind the head falling off to umber at the corners. The flat dark grey this
+    /// build used to paint was its own idea; the owner asked for the original's.
     private var studio: some View {
-        let dark = scheme != .light
-        let top: Color = dark ? Color(red: 0.243, green: 0.251, blue: 0.271) : Color(red: 0.976, green: 0.973, blue: 0.961)
-        let bottom: Color = dark ? Color(red: 0.137, green: 0.141, blue: 0.153) : Color(red: 0.898, green: 0.890, blue: 0.871)
-        let glow: Color = dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05)
-        return ZStack {
-            LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [glow, Color.clear], center: UnitPoint(x: 0.5, y: 0.44),
-                           startRadius: 12, endRadius: 300)
+        GeometryReader { g in
+            // 246.5 / 300 in the original's viewBox, on the screen's long side, so the falloff
+            // lands where the page's does instead of turning into a small dot.
+            let radius = max(g.size.width, g.size.height) * 0.822
+            RadialGradient(stops: [
+                .init(color: Color(red: 0.988, green: 0.929, blue: 0.722), location: 0.0),     // #FCEDB8
+                .init(color: Color(red: 0.875, green: 0.769, blue: 0.588), location: 0.197),   // #DFC496
+                .init(color: Color(red: 0.765, green: 0.616, blue: 0.463), location: 0.408),   // #C39D76
+                .init(color: Color(red: 0.725, green: 0.557, blue: 0.416), location: 0.519),   // #B98E6A
+                .init(color: Color(red: 0.596, green: 0.447, blue: 0.318), location: 0.792),   // #987251
+                .init(color: Color(red: 0.514, green: 0.376, blue: 0.255), location: 1.0),     // #836041
+            ], center: UnitPoint(x: 0.35, y: 0.20), startRadius: 0, endRadius: radius)
         }
     }
 
@@ -467,6 +482,9 @@ struct AppearanceView: View {
             .coordinateSpace(name: "sheetspace")
             .onPreferenceChange(SheetScrollTop.self) { scrollY = $0 }
             .simultaneousGesture(sheetDrag(maxLift, fromList: true), including: (lift > 1 || scrollY > -1) ? .all : .none)
+            // While the edge is travelling, the finger belongs to the sheet: letting the list scroll
+            // at the same time is what made a pull on the grid feel like it fought the sheet.
+            .scrollDisabled(lift > 0.5 && lift < maxLift - 1)
             .frame(maxHeight: .infinity, alignment: .top)
             .refreshable { if !customize { await load() } }
             if let t = store.trial, !customize { trialBar(t) }
@@ -482,7 +500,7 @@ struct AppearanceView: View {
         // the raised edge stays on the same line of the screen it started on.
         .onAppear {
             maxLiftNow = maxLift
-            Probe.say("sheet: travel to the 92 % edge \(Int(maxLift)) pt")
+            Probe.say("sheet: travel to the top edge \(Int(maxLift)) pt")
         }
         .onChange(of: maxLift) { _, now in
             maxLiftNow = now
@@ -508,7 +526,16 @@ struct AppearanceView: View {
                 guard abs(dy) > abs(g.translation.width) else { return }
                 // A scrolled list keeps its own scroll, and an upward drag on a list is a scroll too:
                 // only the pull that the sheet owns reaches it. The handle owns every vertical drag.
-                if fromList, lift <= 0.5, scrollY < -0.5 || dy < 0 { return }
+                // From the list the sheet owns two pulls, and this is the one the owner could not
+                // find: dragging the items themselves up from the top of the list raises the sheet
+                // (before, every upward drag was handed to the scroll, so "до конца отпустить"
+                // never happened for a finger on the grid), and dragging down with the sheet up and
+                // the list already at its top puts it back.
+                if fromList {
+                    if scrollY < -0.5 { return }                 // the list is scrolled: it takes the drag
+                    if dy < 0, lift >= maxLift - 0.5 { return }  // at the top edge: the list scrolls
+                    if dy > 0, lift <= 0.5 { return }            // at rest, nothing to lower
+                }
                 if grabLift == nil { grabLift = lift }
                 var next = (grabLift ?? lift) - dy
                 if next < 0 { next *= 0.24 }

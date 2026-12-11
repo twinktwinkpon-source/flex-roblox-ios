@@ -34,6 +34,7 @@ targets:
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
         BloxAPI: http://94.156.114.31:8099
+        MirrorAPI: http://94.156.114.31:8091
         # Documents/probe.log has to be reachable from the phone, or a wear's own timings are
         # written where nobody can read them. These two keys put the app's Documents in Files.
         UIFileSharingEnabled: true

@@ -600,9 +600,15 @@ struct BoneTrack {
     /// How much of the clip this bone is allowed to show. The stance (the idle this build ships) is
     /// 0.1–0.3 of the pose — a breath, not a dance; an animation the owner picked is 1.
     let weight: Float
+    /// True when the figure has to keep its feet on the floor: the clip's vertical translation is
+    /// dropped and its keys are eased. A copied skin's idle is exactly the case the owner called
+    /// "он прыгает как ниндзя": Roblox's player grounds the humanoid, a preview that applies the
+    /// root's own up-and-down lifts the whole character off the shadow instead.
+    let grounded: Bool
     let name: String
 
-    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>, gain: Float, weight: Float = 1) {
+    init?(_ track: AvatarRig.Track, rest: SIMD3<Float>, gain: Float, weight: Float = 1,
+          grounded: Bool = false) {
         var t: [Float] = [], m: [SIMD3<Float>] = [], q: [simd_quatf] = []
         for key in track.keys where key.count >= 8 {
             t.append(key[0])
@@ -619,6 +625,7 @@ struct BoneTrack {
         self.baseMove = m[0]
         self.baseTurn = q[0]
         self.weight = min(max(weight, 0), 1)
+        self.grounded = grounded
     }
 
     /// Linear on the way, slerp on the turn — the same thing Roblox's own player does between keys —
@@ -639,6 +646,9 @@ struct BoneTrack {
         // shown in full (1 → untouched) so its steps still land where the animation puts them.
         delta.x *= weight
         delta.z *= weight
+        // A grounded figure does not levitate: the clip's own up/down is what made the copied Ninja
+        // idle hop off its shadow. Roblox grounds the humanoid; so does this.
+        if grounded { delta.y = 0 }
         let change = simd_mul(baseTurn.inverse, turn)
         let turned = weight >= 0.999 ? change
             : simd_slerp(simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), change, weight)
@@ -654,7 +664,11 @@ struct BoneTrack {
             if times[mid] <= now { lo = mid } else { hi = mid }
         }
         let span = times[hi] - times[lo]
-        let u = span > 0.0001 ? (now - times[lo]) / span : 0
+        var u = span > 0.0001 ? (now - times[lo]) / span : 0
+        // Roblox's own KeyframeSequence default is a cubic ease, not a straight line between keys.
+        // Linear keys are what the owner read as "топорно": the pose turns a corner at every key.
+        // A picked clip keeps linear so a dance authored with hard hits still hits.
+        if grounded { u = u * u * (3 - 2 * u) }
         return (move[lo] + (move[hi] - move[lo]) * u, simd_slerp(turn[lo], turn[hi], u))
     }
 }
@@ -723,9 +737,16 @@ enum AvatarScene {
     /// The animation the character plays, chosen by the store (the skin's own, or one picked in the
     /// Animations shelf). nil = the clip this build ships with.
     private static var chosen: AnimationClip?
+    /// False for a stance that came with a skin, true for a clip a person tapped on the shelf. A
+    /// stance has to stand on the floor; a chosen animation is allowed to leave it (a dance jumps).
+    private static var picked = false
 
-    static func setClip(_ clip: AnimationClip?) { chosen = clip }
+    static func setClip(_ clip: AnimationClip?, picked: Bool = false) {
+        chosen = clip
+        self.picked = clip != nil && picked
+    }
     static var clip: AnimationClip? { chosen }
+    static var clipIsPicked: Bool { picked }
 
     /// The head colour from the look's own definition. A model whose head never came back gets a
     /// stand-in block (`build`), and a grey cube on a dark-skinned avatar is not a fix — it is a
@@ -932,14 +953,20 @@ enum AvatarScene {
         }
 
         if let rig = file, let binding = RigBinder.bind(model.parts, rig: rig.rig), !tracks.isEmpty {
+            // A clip a person tapped may jump, step and spin — it is the animation they asked to see.
+            // A stance (the build's own, or one a copied skin brought) stands on the floor: its
+            // vertical translation is dropped and its keys eased, which is the "he jumps like a
+            // ninja" report.
+            let grounded = !AvatarScene.clipIsPicked
             let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks,
-                              stance: !chosenClip, into: stage)
+                              stance: !chosenClip, grounded: grounded, into: stage)
             stage.rigged = !stage.tracks.isEmpty
             stage.duration = seconds
             stage.clipName = label
             stage.ground = rig.rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
             Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
-                      " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude")
+                      " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude," +
+                      " \(grounded ? "feet planted (no vertical translation)" : "as authored")")
         } else {
             for part in model.parts {
                 let node = SCNNode(geometry: geometry(part, model))
@@ -992,6 +1019,10 @@ enum AvatarScene {
             return (name, track.node)
         }
         guard let head = watched.first(where: { $0.0 == "Head" })?.1 else { return }
+        let feet = stage.tracks.compactMap { track -> (String, SCNNode)? in
+            guard let name = track.node.name, name == "LeftFoot" || name == "RightFoot" else { return nil }
+            return (name, track.node)
+        }
         let saved = stage.tracks.map { ($0.node.simdPosition, $0.node.simdOrientation) }
 
         var lo = [String: SIMD3<Float>](), hi = [String: SIMD3<Float>]()
@@ -999,6 +1030,8 @@ enum AvatarScene {
             lo[name] = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
             hi[name] = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         }
+        // The soles, measured in the same sweep: "feet planted" is a claim about these numbers.
+        var soleLo = Float.greatestFiniteMagnitude, soleHi = -Float.greatestFiniteMagnitude
         let steps = 48
         for i in 0...steps {
             let t = stage.duration * Float(i) / Float(steps)
@@ -1006,6 +1039,11 @@ enum AvatarScene {
                 let (place, turn) = track.track.sample(t)
                 track.node.simdPosition = place
                 track.node.simdOrientation = turn
+            }
+            for (_, node) in feet {
+                let y = node.simdWorldPosition.y
+                soleLo = min(soleLo, y)
+                soleHi = max(soleHi, y)
             }
             for (name, node) in watched {
                 let w = node.simdWorldPosition
@@ -1025,6 +1063,14 @@ enum AvatarScene {
         let travel = hi["Head"]! - (lo["Head"] ?? .zero)
         let lean = atan(max(travel.x, travel.z) / height) * 180 / Float.pi
         let clipHead = pct(lo["Head"] ?? .zero, hi["Head"] ?? .zero)
+        // The soles: how far the feet are allowed to leave the shadow. This is the number behind
+        // "он прыгает как ниндзя" — a copied idle used to lift them off the floor by its own root
+        // translation plus half a breath. Both are gone, and this line says so per build.
+        if soleHi > soleLo {
+            let sole = (soleHi - soleLo) / max(height, 0.001) * 100
+            Probe.say("stance: soles — the feet travel \(String(format: "%.2f", sole)) % of the height" +
+                      " (\(stage.tracks.first?.track.grounded == true ? "grounded" : "as authored"))")
+        }
 
         // The idle layer: the same breath and weight shift the render tick applies, sampled on the
         // node tree the figure is actually drawn from.
@@ -1054,7 +1100,8 @@ enum AvatarScene {
     }
 
     private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
-                              tracks: [AvatarRig.Track], stance: Bool, into stage: AvatarStage3D) -> Int {
+                              tracks: [AvatarRig.Track], stance: Bool, grounded: Bool = false,
+                              into stage: AvatarStage3D) -> Int {
         var nodes: [String: SCNNode] = [:]
         var made = 0
         // studs → the model's own units: the clip's breathing is real millimetres of the character,
@@ -1116,7 +1163,8 @@ enum AvatarScene {
         for track in tracks {
             guard let node = nodes[track.name] else { continue }
             guard let playing = BoneTrack(track, rest: node.simdPosition, gain: gain,
-                                          weight: stanceWeight(track.name, stance: stance)) else { continue }
+                                          weight: stanceWeight(track.name, stance: stance),
+                                          grounded: grounded) else { continue }
             stage.tracks.append((node, playing))
         }
         return made
@@ -1206,6 +1254,12 @@ enum Idle {
         let shift = sin(clock * swayRate)
         stage.turntable.simdScale = SIMD3<Float>(repeating: scale)
         stage.turntable.simdPosition.x = stage.width * swayOfWidth * shift
+        // The breath scales the figure about the middle of its bounding box (that is where `fit`
+        // puts the origin), so half a breath of height would also push the soles below the shadow
+        // and lift them off it — the part of the "jump" that belonged to this app and not to the
+        // clip. Move the pivot down by exactly that much and the feet stay on the floor while the
+        // chest still rises.
+        stage.turntable.simdPosition.y = stage.height * 0.5 * (scale - 1)
         stage.turntable.eulerAngles.z = swayDeg * .pi / 180 * shift
     }
 }

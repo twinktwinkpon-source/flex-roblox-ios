@@ -35,12 +35,20 @@ struct Buying: ViewModifier {
 
     private func finish(_ it: Item, wear: Bool) {
         guard store.profile.buy(it) == .bought else { return }
+        // The mirror is the account, so its wallet pays as well: the balance it reports is what the
+        // app shows from now on, and the thing is put in its worn set when the box was ticked.
+        Task { @MainActor in await store.purchaseOnAccount(it, wear: wear) }
         if wear {
             if store.trial?.key != it.key { store.wear(it, true) }
             bought(it)
         } else if store.trial?.key == it.key {
             store.tryOn(nil)        // bought but left off
         }
+        // The three things the owner asked to be able to see, in the one file a phone can hand back:
+        // the row is in the wardrobe, it carries a real asset type (8 is a hat), and it is on.
+        let kind = it.kind.map { String($0) } ?? "?"
+        let on = store.isWorn(it) ? "on" : "off"
+        Probe.say("buy: \(it.id) is in the wardrobe with type \(kind), worn \(on)")
     }
 }
 

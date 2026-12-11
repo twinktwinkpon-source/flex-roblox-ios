@@ -392,7 +392,7 @@ final class Store: ObservableObject {
     /// A skin that came with an animation brings it along: the service reports the idle asset id with
     /// the look, and this is what makes "copy this avatar" copy its stance as well as its clothes.
     private func adopt(_ clip: AnimationClip, id: Int64?, named name: String?, picked: Bool) {
-        AvatarScene.setClip(clip)
+        AvatarScene.setClip(clip, picked: picked)
         profile.animation = id ?? clip.assetId
         profile.animationName = name
         profile.animationPicked = picked
@@ -576,7 +576,40 @@ final class Store: ObservableObject {
 
     // MARK: Keeping saved things fresh
 
+    /// The purse is the account's, not this file's.
+    ///
+    /// `profile.robux` used to be the only wallet in the larp: it started at whatever the build
+    /// seeded, went down on a buy and up on a top-up, and the mirror — the thing that actually holds
+    /// the Robux and renders the Avatar Editor — never moved. Ask it on every launch and after every
+    /// purchase, and keep the local number in step with its answer.
+    func syncBalance() async {
+        let was = profile.robux
+        guard let left = await Mirror.balance() else {
+            Probe.say("mirror: no balance from \(Mirror.base)/larp/balance — the local wallet stands alone (\(was))")
+            return
+        }
+        if left != was { profile.robux = left }
+        Probe.say("mirror: balance \(left) from the mirror (local was \(was))")
+    }
+
+    /// Buy on the account as well as here, then take the server's balance as the true one.
+    ///
+    /// The local purchase already happened when this is called (`profile.buy` ran): this only makes
+    /// the mirror agree. A mirror that is down is reported, not fatal — the larp must survive its
+    /// own VPS, and the item stays owned locally either way.
+    func purchaseOnAccount(_ item: Item, wear: Bool) async {
+        guard let left = await Mirror.purchase(item, wear: wear) else {
+            Probe.say("mirror: purchase of \(item.id) was not acknowledged — the item stays local only")
+            return
+        }
+        profile.robux = left
+        Probe.say("mirror: \(item.id) bought on the account (price \(item.price ?? 0), wear=\(wear))" +
+                  " — server balance \(left)" +
+                  (wear ? ", asset in the mirror's worn set" : ""))
+    }
+
     func refreshSaved() async {
+        await syncBalance()
         let games = profile.games + profile.experiences
         if !games.isEmpty, let now = await Roblox.playing(games.map(\.id)) {
             for i in profile.games.indices { profile.games[i].playing = now[profile.games[i].id] ?? profile.games[i].playing }
