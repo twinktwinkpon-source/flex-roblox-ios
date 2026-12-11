@@ -92,3 +92,5 @@ jobs:
           name: SalBlox shots ${{ github.run_number }}
           body: "Simulator screenshots and the frames the shelf/idle test measured."
           files: salblox-shots.zip
+
+# re-run: the previous publish step failed on the release upload itself, the test had already passed
