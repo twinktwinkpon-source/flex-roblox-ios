@@ -429,14 +429,14 @@ struct AppearanceView: View {
                     // Where the list has scrolled to, so the sheet knows when the finger belongs to
                     // it: at the top a downward drag pulls the sheet, anywhere else the list scrolls.
                     GeometryReader { g in
-                        Color.clear.preference(key: ScrollTop.self, value: g.frame(in: .named("sheetspace")).minY)
+                        Color.clear.preference(key: SheetScrollTop.self, value: g.frame(in: .named("sheetspace")).minY)
                     }
                     .frame(height: 0)
                     if customize { inventory } else { marketplace }
                 }
             }
             .coordinateSpace(name: "sheetspace")
-            .onPreferenceChange(ScrollTop.self) { scrollY = $0 }
+            .onPreferenceChange(SheetScrollTop.self) { scrollY = $0 }
             .simultaneousGesture(sheetDrag(maxLift, fromList: true), including: (lift > 1 || scrollY > -1) ? .all : .none)
             .frame(maxHeight: .infinity, alignment: .top)
             .refreshable { if !customize { await load() } }
@@ -1126,7 +1126,7 @@ struct AppearanceView: View {
 /// The list's own scroll offset in the sheet's coordinate space: 0 at the top, negative once it has
 /// scrolled. The sheet asks this before taking a downward drag off the list — without it a pull on a
 /// scrolled list would drag the sheet instead of the list.
-private struct ScrollTop: PreferenceKey {
+private struct SheetScrollTop: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

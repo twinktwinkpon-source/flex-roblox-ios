@@ -194,7 +194,12 @@ final class SalBloxShots: XCTestCase {
             // 5. Animations: the shelf has to say what is playing and offer packages to put on.
             let animations = app.buttons["shelf-Animations"]
             if animations.waitForExistence(timeout: 25) {
-                animations.tap(); sleep(8)
+                animations.tap()
+                // The packages come from /search on the service, so they are a round trip away: wait
+                // for the first one instead of trusting a fixed sleep on a software renderer.
+                let firstChoice = app.buttons.matching(identifier: "animationChoice").firstMatch
+                _ = firstChoice.waitForExistence(timeout: 40)
+                sleep(2)
                 shot("07 animations")
                 let now = any("animationNow")
                 let choices = app.buttons.matching(identifier: "animationChoice")
