@@ -1392,7 +1392,7 @@ struct AvatarStage: View {
     var zoom: CGFloat = 1
     var body: some View {
         if store.modelVersion > 0, !flat {
-            Avatar3DView(version: store.modelVersion, zoom: zoom, skin: Avatar.skin(in: store.profile.definition))
+            Avatar3DView(version: store.modelVersion, zoom: zoom, skin: Build.skin(in: store.profile.definition))
         } else {
             AvatarPicture(image: store.avatar)
         }
