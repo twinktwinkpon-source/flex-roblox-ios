@@ -598,6 +598,13 @@ final class Store: ObservableObject {
     /// the mirror agree. A mirror that is down is reported, not fatal — the larp must survive its
     /// own VPS, and the item stays owned locally either way.
     func purchaseOnAccount(_ item: Item, wear: Bool) async {
+        // A bundle is not an asset: Roblox sells one through its own bundle route, and writing it into
+        // the mirror's ledger as `item/<bundleId>/purchase-item` would put a phantom "Purchased item"
+        // in its wardrobe with a made-up asset type. The local wardrobe still takes it.
+        if item.bundle {
+            Probe.say("mirror: \(item.id) is a bundle — the mirror's asset ledger is left alone")
+            return
+        }
         guard let left = await Mirror.purchase(item, wear: wear) else {
             Probe.say("mirror: purchase of \(item.id) was not acknowledged — the item stays local only")
             return
