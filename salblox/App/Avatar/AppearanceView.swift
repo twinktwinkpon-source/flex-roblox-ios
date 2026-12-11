@@ -201,7 +201,7 @@ struct AppearanceView: View {
             // The camera pulls back as the sheet rises (`grown` 0…1), so the character the owner
             // is looking at stays whole while the list takes the screen. It is the same gesture
             // that moves the edge — no second control, no timing curve of its own.
-            AvatarStage(zoom: 1 + 0.30 * grown).padding(.top, 50).padding(.bottom, 22 + covered)
+            AvatarStage(zoom: 1 + 0.30 * grown, animated: true).padding(.top, 50).padding(.bottom, 22 + covered)
                 .scaleEffect(1 + 0.10 * grown, anchor: .bottom)
             topControls
             if store.drawing || !store.drawNote.isEmpty { drawingStatus }

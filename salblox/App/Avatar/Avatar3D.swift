@@ -1359,6 +1359,7 @@ struct Avatar3DView: UIViewRepresentable {
     let version: Int
     var zoom: CGFloat = 1
     var skin: String? = nil
+    var animate = false
 
     func makeCoordinator() -> Breather { Breather() }
 
@@ -1371,8 +1372,9 @@ struct Avatar3DView: UIViewRepresentable {
         // — which is what the pixel diff measures — at a fifth of the cost.
         let testing = ProcessInfo.processInfo.arguments.contains("-uitest")
         view.antialiasingMode = testing ? .none : .multisampling4X
-        view.isPlaying = true                                  // required: without it the idle delegate never ticks
-        view.rendersContinuously = true                        // the idle animation needs every frame
+        // Previews (profile, overview) hold the rest pose: the idle belongs to the skin editor.
+        view.isPlaying = animate
+        view.rendersContinuously = animate
         view.preferredFramesPerSecond = testing ? 12 : 60
         view.scene = nil
         view.delegate = context.coordinator                    // the idle tick, frame by frame
@@ -1444,9 +1446,13 @@ struct AvatarStage: View {
     @EnvironmentObject var store: Store
     var flat = false
     var zoom: CGFloat = 1
+    /// A preview of the character outside the skin editor (profile, overview) shows a still figure:
+    /// the idle belongs to the editor, every other screen holds the rest pose.
+    var animated = false
     var body: some View {
         if store.modelVersion > 0, !flat {
-            Avatar3DView(version: store.modelVersion, zoom: zoom, skin: Build.skin(in: store.profile.definition))
+            Avatar3DView(version: store.modelVersion, zoom: zoom, skin: Build.skin(in: store.profile.definition),
+                         animate: animated)
         } else {
             AvatarPicture(image: store.avatar)
         }
