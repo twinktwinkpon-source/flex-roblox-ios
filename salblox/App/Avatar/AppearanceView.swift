@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 import SalBloxKit
 
 struct AppearanceView: View {
@@ -93,15 +94,23 @@ struct AppearanceView: View {
             // the shelf; `room` keeps at least 260 pt of sheet whatever happens.
             let ratio: CGFloat = hunting ? 0.34 : 0.39
             let room = max(geo.size.height - 260, 120)
-            let rest = max(min(geo.size.height * ratio, min(restTop, room)), 150)
+            let rest = min(max(min(geo.size.height * ratio, min(restTop, room)), 150), max(geo.size.height * 0.92, 60))
             // The raised edge is measured on the SCREEN, not on the container: the owner's number is
             // "92 % of the screen", and this container is the screen minus the tab bar and the status
             // area — a 0.08 share of it left the sheet at ~87 % of what he actually sees. There is no
             // share-of-container cap here any more (a `h * 0.32` clamp was what kept the raised sheet
             // from ever reaching 92 % on a tall phone): the only limit is the resting edge itself.
             let screenH = UIScreen.main.bounds.height
-            let rise = max(screenH * 0.08 - geo.frame(in: .global).minY, 0)
-            let maxLift = max(rest - rise, 8)
+            // `geo.frame(in: .global).minY` is not always the container's edge on the screen: while
+            // the view is still laying out (a transition, a keyboard, the first frame after a tab
+            // switch) it arrives NEGATIVE — run 20 measured y=-93 on a 134 pt container — and
+            // `screenH * 0.08 - (-93)` is 163 pt, more than the sheet's own resting edge, so
+            // `rest - rise` went negative and the travel collapsed to its floor. A container that
+            // starts above the screen contributes nothing to the rise: clamped at 0, the raised edge
+            // is then measured from its top, which is the best any layout can do.
+            let containerY = geo.frame(in: .global).minY
+            let rise = max(screenH * 0.08 - max(containerY, 0), 0)
+            let maxLift = max(rest - rise, rest - 60)
             let top = rest - lift
             // 0 at rest, 1 with the sheet at its top edge — this is what the camera answers to.
             let grown = CGFloat(min(max(lift / maxLift, 0), 1))
@@ -127,9 +136,22 @@ struct AppearanceView: View {
             // The numbers the raised edge is made of, once: the owner's "92 % of the screen" is a
             // claim about these four values, and a report can only check it if they are written down.
             .onAppear {
-                Probe.say("sheet: container y=\(Int(geo.frame(in: .global).minY)) h=\(Int(geo.size.height))" +
+                Probe.say("sheet: container y=\(Int(containerY)) h=\(Int(geo.size.height))" +
                           " rest=\(Int(rest)) rise=\(Int(rise)) maxLift=\(Int(maxLift)) screen=\(Int(screenH))" +
                           " top=\(Int(top))")
+            }
+            // The onAppear numbers are the FIRST layout pass, and that pass is not the one the sheet
+            // is used in: run 20 measured y=-93 h=134 there and settled at a 275 pt travel a moment
+            // later. This line runs again every time the container's height changes, so probe.log
+            // carries the geometry the sheet actually operates in — the travel in points and the
+            // raised edge as a share of the SCREEN, which is the owner's own claim.
+            .task(id: geo.size.height) {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                let edge = containerY + rest - maxLift
+                let share = screenH > 0 ? (screenH - edge) / screenH * 100 : 0
+                Probe.say("sheet: settled h=\(Int(geo.size.height)) y=\(Int(containerY)) travel=\(Int(maxLift)) pt" +
+                          " — raised top \(Int(edge)) on a \(Int(screenH)) screen" +
+                          " (\(String(format: "%.1f", share)) %), rest=\(Int(rest)) rise=\(Int(rise))")
             }
         }
         // A keyboard must not eat the shop: without this the safe area shrinks with the keys and

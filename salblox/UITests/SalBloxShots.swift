@@ -59,12 +59,18 @@ final class SalBloxShots: XCTestCase {
             let long = pixelDiff(a, c, region: band)
             note("idle 1.2s: \(first.changed) of \(first.total) pixels moved")
             note("idle 2.6s: \(long.changed) of \(long.total) pixels moved")
+            if long.total > 0 {
+                note(String(format: "idle 2.6s: %.1f%% of the avatar band moved", Double(long.changed) / Double(long.total) * 100))
+            }
 
             if first.total == 0 || long.total == 0 {
                 problems.append("the avatar view could not be read from the screenshots")
             } else {
-                // a still picture gives exactly 0; a one-pixel jitter is not an idle
-                if max(first.changed, long.changed) < long.total / 1000 {
+                // A still picture gives exactly 0; a one-pixel jitter is not an idle either. The
+                // owner's complaint was a character that looked bolted down, so the floor is a real
+                // share of the band (0.5 %), not the old 0.1 % that a couple of antialiased edges
+                // passed on their own.
+                if max(first.changed, long.changed) < long.total / 200 {
                     problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s")
                 }
             }
@@ -122,6 +128,7 @@ final class SalBloxShots: XCTestCase {
                 // Pull it like a finger would: a tap is not a sheet gesture, and the old check tapped.
                 // 320 pt is further than the travel to the 92 % edge, so the rubber band is exercised
                 // as well — past the end the sheet must still follow the finger a little, then settle.
+                let restY = handle.frame.minY
                 let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -320)),
                             withVelocity: .fast, thenHoldForDuration: 0.05)
@@ -136,6 +143,14 @@ final class SalBloxShots: XCTestCase {
                 note(String(format: "raised sheet covers %.1f%% of the screen (top y=%.0f)", Double(share * 100), Double(sheetTop)))
                 if share < 0.915 {
                     problems.append(String(format: "the raised sheet covers only %.1f%% of the screen", Double(share * 100)))
+                }
+                // The travel itself, which is what "не едет до конца" was about: a sheet whose
+                // maxLift collapsed to its floor moved 8 pt and still covered 92 % only because the
+                // finger rubber-banded past the end. 150 pt is a real move on a phone screen.
+                let travel = restY - sheetTop
+                note(String(format: "raised travel %.0f pt (rest y=%.0f, raised y=%.0f)", Double(travel), Double(restY), Double(sheetTop)))
+                if travel < 150 {
+                    problems.append(String(format: "the raised sheet travelled only %.0f pt — the edge it settles on is not a real raise", Double(travel)))
                 }
             } else {
                 problems.append("no sheet handle")

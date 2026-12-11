@@ -60,6 +60,17 @@ enum ModelFiles {
         let files = FileManager.default
         let started = Date()
         let stamp = fingerprint(look)
+        // The head the look asks for, written down: the service names it (17 classic / 79 DynamicHead)
+        // and the build either finds head parts in the model or stands a block in — probe.log has to
+        // say which, and whether the look even carried one.
+        if let d = (try? JSONSerialization.jsonObject(with: Data(look.definition.utf8))) as? [String: Any] {
+            if let h = d["head"] as? [String: Any], let id = (h["id"] as? NSNumber)?.int64Value {
+                Probe.say("look: the definition carries head \(id) (type \(h["type"] as? Int ?? 0)," +
+                          " \(h["kind"] as? String ?? "head"))")
+            } else {
+                Probe.say("look: the definition names no head asset — the model must still draw one")
+            }
+        }
         let kept = root.appendingPathComponent(stamp, isDirectory: true)
         let ready = kept.appendingPathComponent("done")
         let unchanged = key == stamp && files.fileExists(atPath: ready.path)
@@ -529,6 +540,17 @@ enum RigBinder {
         }
         binding.matched = owned.count
 
+        // A bone the model gave no mesh for still gets a place: the service's render can come back
+        // without a head — a DynamicHead asset it could not hand back, or a definition that arrived
+        // headless — and then the Head bone had no box, no pivot and nothing for the build to hang
+        // a stand-in on, so the figure was drawn without a head at all. The box is the bone's own
+        // rig size, mapped into the model's units with the same fit the matching used.
+        for b in rig.indices where visible.contains(b) && binding.boxes[rig[b].name] == nil {
+            let centre = fitted[b]
+            let half = simd_abs(sizes[b] * scale) / 2
+            binding.boxes[rig[b].name] = (centre - half, centre + half)
+        }
+
         // pivots: the midpoint of the closest points of the boxes the joint sits between
         for bone in rig {
             guard let box = binding.boxes[bone.name] else { continue }
@@ -704,6 +726,17 @@ enum AvatarScene {
 
     static func setClip(_ clip: AnimationClip?) { chosen = clip }
     static var clip: AnimationClip? { chosen }
+
+    /// The head colour from the look's own definition. A model whose head never came back gets a
+    /// stand-in block (`build`), and a grey cube on a dark-skinned avatar is not a fix — it is a
+    /// different bug. The stage hands this in from the definition it is drawing.
+    static var headSkin: UIColor?
+    static func setHeadSkin(_ hex: String?) {
+        let digits = (hex ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
+        guard digits.count == 6, let v = UInt32(digits, radix: 16) else { headSkin = nil; return }
+        headSkin = UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                           blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
 
     /// Parsed models, by folder + its OBJ's modification date. Switching between two looks used to
     /// parse a 5 MB OBJ again on every swap — the parse is the slowest thing this screen does and it
@@ -920,32 +953,52 @@ enum AvatarScene {
 
     /// How much of the clip a bone is allowed to show while the character is just standing there.
     ///
-    /// The owner's rule for the stance is "almost still, plus a breath". The shipped idle is a real
-    /// Rthro loop, and its own weight shift is what read as the figure swinging from side to side, so
-    /// the legs and the hips are held at rest and only the chest, head and arms keep a trace of the
-    /// pose. A clip the owner picked is shown in full — that is what picking it means.
+    /// The owner's rule for the stance is "alive, but standing". It used to be a 0.10–0.30 share with
+    /// the root, legs and feet at ZERO, and the shipped Rthro idle is so quiet that 30 % of it came
+    /// out as 0.002 of a unit on a 5.6-unit figure — measured, and invisible to the eye. The stance
+    /// now shows 0.35–0.65 of the clip, which is a breath and a weight shift you can see, and the
+    /// picked clip is still shown whole (`guard stance else { return 1 }`): picking an animation
+    /// means playing it, not a shadow of it.
     private static func stanceWeight(_ bone: String, stance: Bool) -> Float {
         guard stance else { return 1 }
         switch bone {
-        case "LowerTorso": return 0.10
-        case "UpperTorso": return 0.16
-        case "Head": return 0.30
-        case "LeftUpperArm", "RightUpperArm": return 0.26
-        case "LeftLowerArm", "RightLowerArm": return 0.22
-        case "LeftHand", "RightHand": return 0.18
-        default: return 0                                  // root, legs, feet: a stance does not shuffle
+        case "LowerTorso": return 0.55
+        case "UpperTorso": return 0.65
+        case "Head": return 0.60
+        case "LeftUpperArm", "RightUpperArm": return 0.60
+        case "LeftLowerArm", "RightLowerArm": return 0.55
+        case "LeftHand", "RightHand": return 0.50
+        case "LeftUpperLeg", "RightUpperLeg": return 0.45
+        case "LeftLowerLeg", "RightLowerLeg": return 0.40
+        case "LeftFoot", "RightFoot": return 0.35
+        default: return 0.30
         }
     }
 
-    /// Measure what the stance actually does, on the built node tree, and write it down. This is the
-    /// evidence for "no sideways sway": the head's travel in x/z over the whole clip, in the model's
-    /// own units, next to the figure's height. A still stance reads a few thousandths of a stud.
+    /// Measure what the stance actually does, on the built node tree, and write it down in the unit
+    /// the owner can check with his own eyes: percent of the figure's height.
+    ///
+    /// Two sources, two numbers. `clip` is what the keyframes move — already weighted by
+    /// `stanceWeight` — and `idle` is what the render tick adds on top (the breath and the weight
+    /// shift, measured here by running the same three formulas the tick runs, not by arithmetic on
+    /// paper). The old line reported only the first, in model units, and 0.002 on a 5.6-unit figure
+    /// read as "still" while the owner was looking at a statue: this one says 0.04 % and 2.1 % of the
+    /// height and marks anything under half a percent BLIND.
     static func measureStance(_ stage: AvatarStage3D) {
-        guard stage.rigged, stage.duration > 0,
-              let head = stage.tracks.first(where: { $0.node.name == "Head" })?.node else { return }
+        guard stage.rigged, stage.duration > 0, stage.height > 0.001 else { return }
+        let wanted = ["Head", "LeftHand", "RightHand"]
+        let watched = stage.tracks.compactMap { track -> (String, SCNNode)? in
+            guard let name = track.node.name, wanted.contains(name) else { return nil }
+            return (name, track.node)
+        }
+        guard let head = watched.first(where: { $0.0 == "Head" })?.1 else { return }
         let saved = stage.tracks.map { ($0.node.simdPosition, $0.node.simdOrientation) }
-        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-        var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+
+        var lo = [String: SIMD3<Float>](), hi = [String: SIMD3<Float>]()
+        for (name, _) in watched {
+            lo[name] = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+            hi[name] = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        }
         let steps = 48
         for i in 0...steps {
             let t = stage.duration * Float(i) / Float(steps)
@@ -954,22 +1007,50 @@ enum AvatarScene {
                 track.node.simdPosition = place
                 track.node.simdOrientation = turn
             }
-            let w = head.simdWorldPosition
-            lo = simd_min(lo, w)
-            hi = simd_max(hi, w)
+            for (name, node) in watched {
+                let w = node.simdWorldPosition
+                lo[name] = simd_min(lo[name] ?? w, w)
+                hi[name] = simd_max(hi[name] ?? w, w)
+            }
         }
         for (i, track) in stage.tracks.enumerated() {
             track.node.simdPosition = saved[i].0
             track.node.simdOrientation = saved[i].1
         }
-        let travel = hi - lo
-        let lateral = max(travel.x, travel.z)
-        let height = max(stage.height, 0.001)
-        let lean = atan(lateral / height) * 180 / Float.pi
-        Probe.say("stance: head x \(String(format: "%.3f", travel.x)) z \(String(format: "%.3f", travel.z))" +
+        func pct(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
+            let d = b - a
+            return max(d.x, max(d.y, d.z)) / stage.height * 100
+        }
+        let height = stage.height
+        let travel = hi["Head"]! - (lo["Head"] ?? .zero)
+        let lean = atan(max(travel.x, travel.z) / height) * 180 / Float.pi
+        let clipHead = pct(lo["Head"] ?? .zero, hi["Head"] ?? .zero)
+
+        // The idle layer: the same breath and weight shift the render tick applies, sampled on the
+        // node tree the figure is actually drawn from.
+        let keepScale = stage.turntable.simdScale, keepPos = stage.turntable.simdPosition
+        let keepRoll = stage.turntable.eulerAngles.z
+        var iLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), iHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for i in 0...24 {
+            let clock = Float(i) / 24 * 2 * Float.pi
+            Idle.pose(stage, clock: clock)
+            let w = head.simdWorldPosition
+            iLo = simd_min(iLo, w)
+            iHi = simd_max(iHi, w)
+        }
+        stage.turntable.simdScale = keepScale
+        stage.turntable.simdPosition = keepPos
+        stage.turntable.eulerAngles.z = keepRoll
+        let idleHead = pct(iLo, iHi)
+
+        Probe.say("stance: clip — head x \(String(format: "%.3f", travel.x)) z \(String(format: "%.3f", travel.z))" +
                   " y \(String(format: "%.3f", travel.y)) over \(String(format: "%.1f", stage.duration)) s" +
-                  " — lean \(String(format: "%.2f", lean))° on a \(String(format: "%.1f", height))-unit figure, " +
-                  (lateral <= height * 0.02 ? "still" : "MOVING"))
+                  " = \(String(format: "%.2f", clipHead)) % of a \(String(format: "%.1f", height))-unit figure," +
+                  " lean \(String(format: "%.2f", lean))°")
+        Probe.say("stance: idle — head moves \(String(format: "%.2f", idleHead)) % of the height" +
+                  " (breath ±\(String(format: "%.1f", Idle.breath * 100)) %, weight shift ±" +
+                  "\(String(format: "%.1f", Idle.swayDeg))°) → " +
+                  (max(clipHead, idleHead) >= 0.5 ? "VISIBLE" : "BLIND (under 0.5 %)"))
     }
 
     private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
@@ -1006,6 +1087,29 @@ enum AvatarScene {
                 let mesh = SCNNode(geometry: geometry(part, model))
                 mesh.simdPosition = -pivot
                 node.addChildNode(mesh)
+            }
+            // The head is the one part a figure cannot do without. When the model came back with no
+            // mesh for it — a DynamicHead asset the renderer did not hand back — a block of the rig's
+            // own Head size stands at the neck, in the look's own skin colour, so the avatar is never
+            // headless. Everything else (an arm, a foot) is reported instead of invented.
+            if bone.name == "Head", (binding.parts["Head"] ?? []).isEmpty, let box = binding.boxes["Head"] {
+                let size = box.hi - box.lo
+                let block = SCNBox(width: CGFloat(max(size.x, 0.2)), height: CGFloat(max(size.y, 0.2)),
+                                   length: CGFloat(max(size.z, 0.2)),
+                                   chamferRadius: CGFloat(max(simd_reduce_min(size), 0.1) * 0.12))
+                let skin = SCNMaterial()
+                skin.diffuse.contents = AvatarScene.headSkin ?? UIColor(white: 0.64, alpha: 1)
+                skin.lightingModel = .physicallyBased
+                skin.roughness.contents = 0.9
+                block.materials = [skin]
+                let stand = SCNNode(geometry: block)
+                stand.name = "HeadStandIn"
+                stand.simdPosition = (box.lo + box.hi) / 2 - pivot
+                node.addChildNode(stand)
+                Probe.say("head: the model has none — a \(String(format: "%.2f", size.y))-unit stand-in stands at the neck," +
+                          " skin \(AvatarScene.headSkin == nil ? "default grey" : "from the look")")
+            } else if bone.name != "Head", bone.hasPart != false, (binding.parts[bone.name] ?? []).isEmpty {
+                Probe.say("rig: no mesh for \(bone.name) in this model — the bone is there, nothing hangs on it")
             }
             made += 1
         }
@@ -1083,17 +1187,40 @@ enum AvatarScene {
     }
 }
 
-/// The idle — the clip's own, and nothing else.
+/// The idle the figure stands in, as three numbers — one place, because two callers need them: the
+/// render tick that applies them every frame, and the probe line that measures how far the head
+/// actually travels. `measureStance` used to guess at the size of the motion and the tick used 1.2 %:
+/// a 0.4 px breath on a 211 pt figure, which is what "стоит как вкопанный" looks like.
+enum Idle {
+    /// ± share of the figure's height, as a uniform scale about its centre: the breath.
+    static let breath: Float = 0.025
+    /// A weight shift: a lean of this many degrees and a drift of `swayOfWidth` of the shoulders,
+    /// slow (one full shift every ~11 s) so it reads as standing, not swaying.
+    static let swayDeg: Float = 1.2
+    static let swayOfWidth: Float = 0.02
+    static let breathRate: Float = 1.6
+    static let swayRate: Float = 0.55
+
+    static func pose(_ stage: AvatarStage3D, clock: Float) {
+        let scale = 1 + breath * sin(clock * breathRate)
+        let shift = sin(clock * swayRate)
+        stage.turntable.simdScale = SIMD3<Float>(repeating: scale)
+        stage.turntable.simdPosition.x = stage.width * swayOfWidth * shift
+        stage.turntable.eulerAngles.z = swayDeg * .pi / 180 * shift
+    }
+}
+
+/// The idle — the clip's own, plus a breath and a weight shift.
 ///
 /// `AvatarRig.json` carries `Locomotion_Rthro_Idle`: 241 keyframes of ten seconds, a CFrame per bone,
 /// and the store can replace it with any animation the service read out of a skin (or the one picked
 /// in the Animations shelf). This class walks the keys once per rendered frame, slerping between the
 /// two that bracket the clock, and applies each bone's delta from the clip's first key.
 ///
-/// What it does NOT do is roll the figure side to side. A handmade ±2° roll used to stand in for "an
-/// idle" whenever the rig did not bind, and it read as the character swaying; the owner's rule is a
-/// stance that stands still and breathes. The only motion added here is that breath, and it is a
-/// symmetric scale around the figure's own axis, so the silhouette grows instead of leaning.
+/// A real idle is never perfectly still, and the clip alone was: 0.002 of a model unit on a head that
+/// is 5.6 units off the floor is a tenth of a pixel on a phone. `Idle.pose` adds the two motions a
+/// standing body actually makes — a 2.5 % breath and a 1.2° weight shift — slowly enough to read as
+/// standing rather than swaying.
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?
     var angle: Float = 0
@@ -1127,7 +1254,7 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
             if stage.rigged {
                 Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — keyframes on " +
                           "\(stage.tracks.count) bones (clip \"\(stage.clipName)\" \(String(format: "%.1f", stage.duration)) s), " +
-                          "breathing ±1.2%, no sway")
+                          "breath ±\(String(format: "%.1f", Idle.breath * 100)) % + a ±\(String(format: "%.1f", Idle.swayDeg))° weight shift")
             } else {
                 Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — no skeleton bound, breathing only")
             }
@@ -1144,11 +1271,9 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
         stage.turntable.eulerAngles.y = angle
         stage.eye.position = SCNVector3(0, stage.height * 0.03, -stage.distance * stage.zoom)
 
-        // The breath: a symmetric scale about the figure's own axis. It keeps the stance perfectly
-        // still — no roll, no drift, no sideways slide — while the silhouette keeps a pulse, which is
-        // what "an idle" is supposed to look like on a character standing in a shop.
-        let breath = 1 + 0.012 * sin(Float(time) * 1.6)
-        stage.turntable.simdScale = SIMD3<Float>(repeating: breath)
+        // The breath and the weight shift, from the one place that defines them (`Idle`), so the
+        // numbers in probe.log are the numbers on screen.
+        Idle.pose(stage, clock: Float(time))
 
         guard stage.rigged, stage.duration > 0 else { return }
         var now = Float(time).truncatingRemainder(dividingBy: stage.duration)
@@ -1179,6 +1304,7 @@ final class IdleStageView: SCNView {
 struct Avatar3DView: UIViewRepresentable {
     let version: Int
     var zoom: CGFloat = 1
+    var skin: String? = nil
 
     func makeCoordinator() -> Breather { Breather() }
 
@@ -1210,6 +1336,7 @@ struct Avatar3DView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
+        AvatarScene.setHeadSkin(skin)          // the stand-in head, if one is ever needed
         // The sheet's drag writes this every frame it moves; the camera follows it on the next
         // render tick, so the pull-back is part of the gesture and not an animation of its own.
         context.coordinator.zoom = Float(zoom)
@@ -1265,7 +1392,7 @@ struct AvatarStage: View {
     var zoom: CGFloat = 1
     var body: some View {
         if store.modelVersion > 0, !flat {
-            Avatar3DView(version: store.modelVersion, zoom: zoom)
+            Avatar3DView(version: store.modelVersion, zoom: zoom, skin: Avatar.skin(in: store.profile.definition))
         } else {
             AvatarPicture(image: store.avatar)
         }
