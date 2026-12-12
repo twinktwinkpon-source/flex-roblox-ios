@@ -453,11 +453,14 @@ final class Store: ObservableObject {
             // Built from locals on purpose: a probe line with nested quotes in one interpolation is
             // where this file's compile errors have always hidden.
             let head = "anim: carried " + quoted(shown) + " — " + read.kindText
-            // Roblox's own keyframes ARE the animation the owner copied. Play them, grounded: the
-            // figure shows the Ninja (or whatever the creator shipped) and stays on the stand.
-            // Holding them back is what made builds 64–66 stand in a hand-made breath instead.
-            Probe.say(head + " (" + read.detail + ") → playing as authored, grounded")
-            adopt(clip, id: id, named: shown, picked: false, carried: true)
+            // The device log settled it: the copied skin's slot held "Cute Sit - v008 APPROVED", a
+            // 23.5 s emote — playing the skin's clip is what made the figure dance on the stand.
+            // The original Roblox editor does exactly this too: it shows the STANDARD idle, and the
+            // skin's own animation applies in-game, not on the customize screen. So: keep the clip
+            // on the profile (the Animations shelf still lists and plays it on a tap), stand in the
+            // build's own lively idle.
+            keep(id: id, named: shown,
+                 why: head + " (" + read.detail + ") → kept on profile; editor shows the standard idle, as in the original")
             return
         }
         adopt(clip, id: id, named: name ?? clip.name, picked: true, carried: carried)
