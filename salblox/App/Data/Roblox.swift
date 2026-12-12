@@ -109,8 +109,14 @@ enum Roblox {
     /// so the same avatar asked for twice must come back at once the second time instead of hanging.
     static let lookCache = Store.dir.appendingPathComponent("looks", isDirectory: true)
 
+    /// Part of the cache key, and it has to be bumped when the service's answer to the SAME question
+    /// changes shape. v2: a look now carries the skin's animations. The bodies an older build kept for
+    /// a Ninja-wearing skin were saved without them, and replaying one left the figure standing still
+    /// for the half hour the cache lives — the exact "вкопанный" the owner reported.
+    static let lookCacheVersion = "v2|"
+
     private static func lookKey(_ body: Data) -> String {
-        SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(lookCacheVersion.utf8) + body).map { String(format: "%02x", $0) }.joined()
     }
 
     static func forgetLook(_ body: Data) {

@@ -20,9 +20,13 @@ final class SalBloxShots: XCTestCase {
         } else {
             problems.append("BLOX_ME was empty: the workflow could not read /me, so the app had no account to draw")
         }
-        // The animation a real copied skin left on the saved profile (the owner's own phone was left
-        // in exactly this state: a 23 s emote in the Idle slot). The launch path has to refuse it —
-        // shot 07's playing line is where that is checked.
+        // The animation a real copied skin left on the saved profile. The owner's copy is a skin with
+        // a locomotion pack on it, so this is seeded with the Ninja idle (658832408): the launch path
+        // has to play it AS AUTHORED — full amplitude, feet planted — and shot 07's playing line plus
+        // probe.log's "carried Animations slot" line are where that is read back. It used to be the
+        // 23 s emote (111812118196729) and the point was that the app refused it; the owner's rule
+        // changed: a skin's animation plays the way the original plays it, and what keeps the figure
+        // on the stand is the grounding, not a veto.
         if let carry = ProcessInfo.processInfo.environment["BLOX_CARRY"], !carry.isEmpty {
             args += ["-uitest-carried", carry]
         }
@@ -86,9 +90,12 @@ final class SalBloxShots: XCTestCase {
                 let share = Double(long.changed) / Double(long.total)
                 note(String(format: "idle 2.6s: %.1f%% of the avatar band moved", share * 100))
                 // A stance breathes: a few percent of the band. A walk or a dance moves the whole
-                // silhouette — the clip that made the owner say "идёт как будто" moved the head 62 %
-                // of the figure's height — so this ceiling is what separates standing from dancing.
-                if share > 0.40 {
+                // silhouette — the clip that made the owner say "идёт как будто" moved the feet 68 %
+                // of the figure's height and the head 62 % — so this ceiling is what separates
+                // standing from walking. It is 55 % and not 40 % because a copied skin's animation is
+                // now played at its authored amplitude (the Ninja idle the owner copied is a crouch
+                // that moves), while a locomotion clip is still an order of magnitude above it.
+                if share > 0.55 {
                     problems.append(String(format: "the figure moved %.0f%% of the avatar band in 2.6 s — that is a walk or a dance, not a stance", share * 100))
                 }
             }
@@ -114,6 +121,24 @@ final class SalBloxShots: XCTestCase {
                 if share < 0.30 {
                     problems.append("the idle is one-sided (\(sides.left) px left, \(sides.right) px right): that is the character swaying, not breathing")
                 }
+            }
+
+            // "Стоит на подиуме, не улетает" — measured, not asserted. A carried clip now plays at its
+            // authored amplitude, so the question is no longer "does it move" but "is it still on the
+            // stand": the top ink row (the crown) and the last one (the soles on the shadow) must be
+            // where they were. A root that was not grounded lifts the whole figure and moves both rows
+            // by a share of the height; a breath moves them by about a row.
+            if let top = inkRows(a, region: band), let later = inkRows(c, region: band) {
+                let crown = abs(top.top - later.top), soles = abs(top.bottom - later.bottom)
+                note("stand: crown row \(top.top) → \(later.top) (Δ\(crown)), soles row \(top.bottom) → \(later.bottom) (Δ\(soles))")
+                if crown > max(3, top.bottom / 12) {
+                    problems.append("the figure left its stand: the crown moved \(crown) rows in 2.6 s (grounded clip: a breath)")
+                }
+                if soles > 3 {
+                    problems.append("the feet moved \(soles) rows — the clip is not grounded")
+                }
+            } else {
+                problems.append("no silhouette found in the avatar band: the ink rows could not be measured")
             }
 
             // The stage must show a character, not an empty gradient: an empty band is one flat colour.
@@ -381,14 +406,16 @@ final class SalBloxShots: XCTestCase {
             if now.exists {
                 let line = now.label.replacingOccurrences(of: "\n", with: " ")
                 note("animations: playing \"\(line)\"")
-                // The skin this profile was copied from carried a 23 s emote ("BFY_ReverseStare_v4")
-                // in its Idle slot, and the copy brought a real idle instead. Neither the emote nor a
-                // dance may be on the rig: an idle is what the stand holds.
-                if line.contains("23 s") || line.uppercased().contains("BFY") {
-                    problems.append("the skin's own emote is on the rig (\"\(line)\") — the stance gate let a walk/dance through")
-                }
+                // The skin this profile was copied from carried its own animation, and the rule now is
+                // that it plays the way the original plays it (build 59 refused it and the figure stood
+                // turned to stone). So this line is no longer checked for "is it a stance" — it is
+                // checked for "is a real clip on the rig, and is it named": the name is what tells the
+                // skin's own idle from an emote, and the shot beside it shows where the figure stands.
                 if !line.contains("bones ·") {
-                    problems.append("no clip is bound on the copied profile (\"\(line)\") — the skin's idle did not arrive; probe.log says whether it was read or refused")
+                    problems.append("no clip is bound on the copied profile (\"\(line)\") — the skin's animation did not arrive; probe.log says whether it was read or refused")
+                }
+                if !line.lowercased().contains("idle") {
+                    problems.append("the copied skin's animation is not on the rig (\"\(line)\") — the Animations slot should have put its idle there")
                 }
             }
 
@@ -536,6 +563,32 @@ final class SalBloxShots: XCTestCase {
             }
         }
         return (left, right)
+    }
+
+    /// The rows of a region that hold the figure: a row whose brightness varies across it is the
+    /// character's silhouette (or its shadow), while the studio backdrop behind it is a smooth
+    /// vertical gradient. Returns the first and the last such row, in the region's own pixels at the
+    /// 1/3 scale `pixelDiff` uses — the crown and the soles, which is what "it stands on the stand"
+    /// is a claim about.
+    private func inkRows(_ image: XCUIScreenshot, region: CGRect) -> (top: Int, bottom: Int)? {
+        let scale: CGFloat = 1.0 / 3
+        guard let g = gray(image, region: region, scale: scale), !g.isEmpty else { return nil }
+        let w = max(Int(region.width * scale), 2), h = max(Int(region.height * scale), 2)
+        guard w * h <= g.count else { return nil }
+        var top = -1, bottom = -1
+        for y in 0..<h {
+            var lo = 255, hi = 0
+            for x in 0..<w {
+                let v = Int(g[y * w + x])
+                if v < lo { lo = v }
+                if v > hi { hi = v }
+            }
+            if hi - lo > 24 {                 // structure, not a gradient
+                if top < 0 { top = y }
+                bottom = y
+            }
+        }
+        return top >= 0 && bottom > top ? (top, bottom) : nil
     }
 
     /// Mean brightness and standard deviation of a region: a drawn character has structure, an empty
