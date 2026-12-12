@@ -442,8 +442,11 @@ final class Store: ObservableObject {
             // Built from locals on purpose: a probe line with nested quotes in one interpolation is
             // where this file's compile errors have always hidden.
             let head = "anim: carried " + quoted(shown) + " — " + read.kindText
-            let why = head + " (" + read.detail + ") → kept on profile, editor stands default idle"
-            keep(id: id, named: shown, why: why)
+            // Roblox's own keyframes ARE the animation the owner copied. Play them, grounded: the
+            // figure shows the Ninja (or whatever the creator shipped) and stays on the stand.
+            // Holding them back is what made builds 64–66 stand in a hand-made breath instead.
+            Probe.say(head + " (" + read.detail + ") → playing as authored, grounded")
+            adopt(clip, id: id, named: shown, picked: false, carried: true)
             return
         }
         adopt(clip, id: id, named: name ?? clip.name, picked: true, carried: carried)
@@ -509,7 +512,10 @@ final class Store: ObservableObject {
     /// Animations slot.
     private func adoptCarriedStance(_ slots: [String: Int64]) {
         guard !profile.animationPicked else { return }
-        let order = ["Animations", "Idle", "Walk", "Run", "Jump", "Fall", "Swim", "Climb", "Death"]
+        // The package's own Idle (type 51) is the stance Roblox shows; the raw `Animations`
+        // slot (type 24) is whatever single clip the creator attached and can be a Run — the
+        // device log of build 63 caught exactly that. Idle first, then everything else.
+        let order = ["Idle", "Animations", "Walk", "Run", "Jump", "Fall", "Swim", "Climb", "Death"]
         guard let pick = order.compactMap({ slot in slots[slot].map { (slot, $0) } }).first else {
             if profile.animation != nil {
                 standDefault("anim: the look carries no Animations slot → default Rthro idle")
