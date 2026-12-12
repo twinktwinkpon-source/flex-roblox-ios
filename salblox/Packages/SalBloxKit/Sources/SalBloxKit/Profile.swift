@@ -116,16 +116,21 @@ public struct Profile: Codable, Hashable, Sendable {
 
     public var wearing: [Item] { items.filter(\.wearing) }
 
-    public mutating func wear(_ item: Item, _ on: Bool = true) {
+    public mutating func wear(_ item: Item, _ on: Bool = true, part: Int? = nil) {
         if on, item.isBackground {          // one background at a time
             for i in items.indices where items[i].isBackground && !items[i].same(item) { items[i].wearing = false }
         }
+        // `part` is the intent of THIS wear, not a property of the row: a body package worn as one leg
+        // stops being "the leg" the moment it is taken off or the whole package is put on instead.
+        let wanted = on ? (part ?? item.part) : nil
         if let i = items.firstIndex(where: { $0.same(item) }) {
             items[i].wearing = on
+            items[i].part = wanted
             if items[i].kind == nil { items[i].kind = item.kind }      // saved before types were kept
         } else {
             var copy = item
             copy.wearing = on
+            copy.part = wanted
             items.append(copy)
         }
     }

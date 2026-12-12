@@ -1194,8 +1194,9 @@ enum AvatarScene {
                   " = \(String(format: "%.2f", clipHead)) % of a \(String(format: "%.1f", height))-unit figure," +
                   " lean \(String(format: "%.2f", lean))°")
         Probe.say("stance: idle — head moves \(String(format: "%.2f", idleHead)) % of the height" +
-                  " (breath ±\(String(format: "%.1f", Idle.breath * 100)) %, weight shift ±" +
-                  "\(String(format: "%.1f", Idle.swayDeg))°) → " +
+                  " (breath ±\(String(format: "%.1f", Idle.breath * 100)) %, a lean of ±" +
+                  "\(String(format: "%.1f", Idle.swayDeg))° at the soles, weight shift ±" +
+                  "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width) → " +
                   (max(clipHead, idleHead) >= 0.5 ? "VISIBLE" : "BLIND (under 0.5 %)"))
     }
 
@@ -1354,7 +1355,7 @@ enum AvatarScene {
 
     /// The figure as one piece of geometry, no bone tree — what the editor shows when the rig cannot
     /// be guaranteed to hold the parts together. It cannot tear: nothing is bound, and the only
-    /// motion is `Idle.pose` on the root (the 2.5 % breath and the 1.2° weight shift). The owner's
+    /// motion is `Idle.pose` on the root (the 3.8 % breath and the 2.6° lean at the soles). The owner's
     /// rule for this: "лучше простое и целое, чем рваное".
     private static func staticFigure(_ stage: AvatarStage3D, model: AvatarModel, binding: RigBinding?) {
         for child in stage.body.childNodes { child.removeFromParentNode() }
@@ -1482,28 +1483,37 @@ enum AvatarScene {
 /// render tick that applies them every frame, and the probe line that measures how far the head
 /// actually travels. `measureStance` used to guess at the size of the motion and the tick used 1.2 %:
 /// a 0.4 px breath on a 211 pt figure, which is what "стоит как вкопанный" looks like.
+///
+/// Build 64's report said it again — «стоит в R6, анимации нет» — with 3.16 % of head travel measured.
+/// The reason a bigger sway had not helped: the lean rotated about the middle of the bounding box, and
+/// the Head node sits at the NECK, only ~0.6 units above that centre, so the lever was short. Now the
+/// lean turns the body about its soles and the head travels 6–8 % of the height while the feet stay put.
 enum Idle {
     /// ± share of the figure's height, as a uniform scale about its centre: the breath.
-    static let breath: Float = 0.042
-    /// A weight shift: a lean of this many degrees and a drift of `swayOfWidth` of the shoulders,
-    /// slow (one full shift every ~11 s) so it reads as standing, not swaying.
+    static let breath: Float = 0.038
+    /// A body's sway: a lean of this many degrees about the soles, slow (one full shift every ~11 s)
+    /// so it reads as standing, not swaying.
     static let swayDeg: Float = 2.6
-    static let swayOfWidth: Float = 0.035
+    /// The weight shift that goes with it: this share of the figure's width, side to side.
+    static let swayOfWidth: Float = 0.032
     static let breathRate: Float = 1.6
     static let swayRate: Float = 0.55
 
     static func pose(_ stage: AvatarStage3D, clock: Float) {
         let scale = 1 + breath * sin(clock * breathRate)
         let shift = sin(clock * swayRate)
+        let lean = swayDeg * .pi / 180 * shift
+        let half = stage.height * 0.5
         stage.turntable.simdScale = SIMD3<Float>(repeating: scale)
-        stage.turntable.simdPosition.x = stage.width * swayOfWidth * shift
+        stage.turntable.simdPosition.x = stage.width * swayOfWidth * shift - half * sin(lean)
         // The breath scales the figure about the middle of its bounding box (that is where `fit`
         // puts the origin), so half a breath of height would also push the soles below the shadow
         // and lift them off it — the part of the "jump" that belonged to this app and not to the
         // clip. Move the pivot down by exactly that much and the feet stay on the floor while the
-        // chest still rises.
-        stage.turntable.simdPosition.y = stage.height * 0.5 * (scale - 1)
-        stage.turntable.eulerAngles.z = swayDeg * .pi / 180 * shift
+        // chest still rises. The lean's own base displacement (`-half·sin`, `-half·(1-cos)`) does the
+        // same for the rotation: the body turns about the soles, so a sway no longer skates the feet.
+        stage.turntable.simdPosition.y = half * (scale - 1) - half * (1 - cos(lean))
+        stage.turntable.eulerAngles.z = lean
     }
 }
 
@@ -1551,7 +1561,7 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
             if stage.rigged {
                 Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — keyframes on " +
                           "\(stage.tracks.count) bones (clip \"\(stage.clipName)\" \(String(format: "%.1f", stage.duration)) s), " +
-                          "breath ±\(String(format: "%.1f", Idle.breath * 100)) % + a ±\(String(format: "%.1f", Idle.swayDeg))° weight shift")
+                          "breath ±\(String(format: "%.1f", Idle.breath * 100)) % + a ±\(String(format: "%.1f", Idle.swayDeg))° lean at the soles")
             } else {
                 Probe.say("idle: \(frames) ticks in \(String(format: "%.2f", elapsed)) s — no skeleton bound, breathing only")
             }

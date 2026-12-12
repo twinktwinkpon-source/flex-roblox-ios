@@ -166,8 +166,21 @@ public func lookRequest(definition: String?, wear items: [Item]) -> Data {
     // The on-disk look cache is keyed by these exact bytes. Sorted keys and a sorted wear list mean
     // the same outfit always hashes the same — an unsorted dictionary order is how a cache that
     // exists stops hitting between launches.
-    let wear = items.map { ["id": $0.id, "bundle": $0.bundle] as [String: Any] }
-        .sorted { (($0["id"] as? Int64) ?? 0) < (($1["id"] as? Int64) ?? 0) }
+    //
+    // `part` goes with a body package worn as one of its parts ("Left Leg" on Korblox): the service
+    // folds the bundle down to that asset instead of putting the whole body on. It is part of the
+    // sorted key as well, because the same package whole and the same package as one leg are two
+    // different looks and must not share a cached model.
+    let wear = items.map { item -> [String: Any] in
+        var row: [String: Any] = ["id": item.id, "bundle": item.bundle]
+        if let part = item.part { row["part"] = part }
+        return row
+    }
+    .sorted { a, b in
+        let left = (a["id"] as? Int64) ?? 0, right = (b["id"] as? Int64) ?? 0
+        if left != right { return left < right }
+        return ((a["part"] as? Int) ?? 0) < ((b["part"] as? Int) ?? 0)
+    }
     return (try? JSONSerialization.data(withJSONObject: ["base": base, "wear": wear], options: [.sortedKeys])) ?? Data()
 }
 
@@ -227,5 +240,9 @@ public func drawSignature(_ items: [Item], _ definition: String?) -> String {
 }
 
 public func wearSignature(_ items: [Item]) -> String {
-    items.filter { $0.wearing && !$0.isBackground }.map { ($0.bundle ? "b" : "") + "\($0.id)" }.sorted().joined(separator: ",")
+    // `part` belongs in here: the same package worn whole and worn as one leg is not the same set of
+    // assets, and without it the screen would decide nothing changed and never redraw the leg.
+    items.filter { $0.wearing && !$0.isBackground }
+        .map { ($0.bundle ? "b" : "") + "\($0.id)" + ($0.part.map { ":p\($0)" } ?? "") }
+        .sorted().joined(separator: ",")
 }

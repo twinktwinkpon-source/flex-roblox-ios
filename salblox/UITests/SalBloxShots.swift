@@ -145,6 +145,24 @@ final class SalBloxShots: XCTestCase {
                 } else {
                     problems.append("no silhouette columns could be measured in the avatar band")
                 }
+
+                // «Стоит в R6, анимации нет» is a claim about the HEAD — at arm's length the rest of the
+                // figure barely reads. Measured, not asserted: the crown's centre from the silhouette's
+                // own left/right columns in the top quarter of the band, on the last frame against the
+                // first. Build 64 moved it 3.17 % of the height and read as bolted down; the stance now
+                // leans at the soles, so the head has to travel 3–15 % of the band between two frames.
+                let crownBand = CGRect(x: band.minX, y: band.minY, width: band.width, height: band.height * 0.26)
+                if let headA = inkCols(a, region: crownBand), let headC = inkCols(c, region: crownBand) {
+                    let ca = Double(headA.left + headA.right) / 2, cc = Double(headC.left + headC.right) / 2
+                    let travel = abs(ca - cc) / (Double(band.height) / 3) * 100
+                    note(String(format: "head sway: %.1f %% of the band between idle-a and idle-c (a stance that reads as standing is 3–15 %%)", travel))
+                    if travel < 3 {
+                        problems.append(String(format: "the head moved %.1f %% of the band in 2.6 s — the figure still reads as bolted down", travel))
+                    }
+                    if travel > 15 {
+                        problems.append(String(format: "the head travelled %.1f %% of the band in 2.6 s — that is a sway or a dance, not a stance", travel))
+                    }
+                }
             } else {
                 problems.append("no silhouette found in the avatar band: the ink rows could not be measured")
             }
@@ -354,6 +372,24 @@ final class SalBloxShots: XCTestCase {
                         let n = app.buttons.matching(identifier: "catalogItem").count
                         note("left leg: \(n) items offered")
                         shot("06b left leg")
+
+                        // 4c. The package as ONE part. Korblox is a body PACKAGE: tapped from the Left Leg
+                        //     slot it has to ask for that leg only, and the torso, the arms and the other
+                        //     leg stay as they were. `probe.log` then carries the app's own line
+                        //     (`part: bundle 244 as Left Leg only — wear part=30, …`) and the service's
+                        //     answer (`wear: bundle 244 part=LeftLeg → asset 77518696 (type 30)`), which is
+                        //     how the owner sees the leg without opening the phone's container.
+                        let packages = app.buttons.matching(identifier: "catalogItem")
+                        if packages.count > 0 {
+                            let row = packages.element(boundBy: 0)
+                            let frame = row.frame, window = app.windows.firstMatch.frame
+                            if frame.height > 1, frame.minY > window.minY + 40, frame.maxY < window.maxY - 40 {
+                                note("left leg: tapping \"\(row.label)\" — the probe log names the part it sent")
+                                row.tap()
+                                sleep(8)
+                                shot("06c one leg only")
+                            }
+                        }
                     } else if empty.exists {
                         problems.append("the Left Leg slot offers nothing: neither a leg asset nor a body package is pickable there")
                     } else {

@@ -256,11 +256,15 @@ final class Store: ObservableObject {
 
     // MARK: Wearing, with undo
 
-    private var worn: [String] { profile.wearing.map(\.key) }
+    /// A worn row as the undo stack and the "did anything change" test see it: the part a package was
+    /// worn as is part of the state, or wearing Korblox whole and then its left leg alone would look
+    /// like no change at all and the screen would not redraw.
+    private func stamp(_ item: Item) -> String { item.key + (item.part.map { ":p\($0)" } ?? "") }
+    private var worn: [String] { profile.wearing.map(stamp) }
 
-    func wear(_ item: Item, _ on: Bool) {
+    func wear(_ item: Item, _ on: Bool, part: Int? = nil) {
         let before = worn
-        profile.wear(item, on)
+        profile.wear(item, on, part: part)
         if worn != before {
             undone.append(before)
             redone = []
@@ -310,7 +314,10 @@ final class Store: ObservableObject {
     }
 
     func tryOn(_ item: Item?) {
-        guard trial?.key != item?.key else { return }
+        // The same package as a whole and as one leg are two different trials, not the same one: the
+        // key alone would swallow the second tap and the leg would never be asked for.
+        let same = trial?.key == item?.key && trial?.part == item?.part
+        guard !same else { return }
         trial = item
         drawSoon()
     }
@@ -400,7 +407,11 @@ final class Store: ObservableObject {
     }
 
     private func setWorn(_ keys: [String]) {
-        for i in profile.items.indices { profile.items[i].wearing = keys.contains(profile.items[i].key) }
+        for i in profile.items.indices {
+            let on = keys.contains(stamp(profile.items[i]))
+            profile.items[i].wearing = on
+            if !on { profile.items[i].part = nil }
+        }
     }
 
     // MARK: The animation

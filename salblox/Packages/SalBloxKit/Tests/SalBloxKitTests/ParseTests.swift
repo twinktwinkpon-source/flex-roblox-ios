@@ -124,6 +124,12 @@ final class ParseTests: XCTestCase {
         let wear = try XCTUnwrap(q["wear"] as? [[String: Any]])
         XCTAssertEqual(wear.map { $0["id"] as? Int }, [5, 7])
         XCTAssertEqual(wear.map { $0["bundle"] as? Bool }, [false, true])
+        XCTAssertNil(wear[1]["part"])                                       // a whole package asks for no part
+        // One part of a package: "Left Leg" on Korblox travels as the asset type 30, so the service
+        // can fold the bundle down to that leg instead of putting the whole body on.
+        let parted = [Item(id: 9, bundle: true, name: "Korblox", price: 0, wearing: true, part: 30)]
+        let legWear = try XCTUnwrap(try json(lookRequest(definition: nil, wear: parted))["wear"] as? [[String: Any]])
+        XCTAssertEqual(legWear.first?["part"] as? Int, 30)
         XCTAssertTrue(try json(lookRequest(definition: nil, wear: []))["base"] is NSNull)
     }
 

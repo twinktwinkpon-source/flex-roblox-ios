@@ -773,6 +773,7 @@ struct AppearanceView: View {
         let trying = store.trial?.key == item.key
         return Button {
             if trying || store.owns(item) != nil { open(.item(item)) } else {
+                if let part = item.part { Probe.say(partLine(item, part)) }
                 store.tryOn(item)
                 typing = false
                 settle(false)                                                   // down, so the avatar wearing it shows
@@ -864,7 +865,7 @@ struct AppearanceView: View {
                     Text("No \(plural(slot.name))").font(.builder(16, .medium)).frame(maxWidth: .infinity).padding(.top, 30)
                         .accessibilityIdentifier("slotEmpty")
                 } else {
-                    owned(here).padding(.top, 20)
+                    owned(here, part: slotPart(slot)).padding(.top, 20)
                 }
                 slotSuggestions(slot)
             } else {                                // Backgrounds: no slots
@@ -1016,7 +1017,9 @@ struct AppearanceView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let items = suggested[key], !items.isEmpty {
                     Text("You May Also Like").font(.builder(20, .bold)).frame(height: 24).padding(.top, 34).padding(.bottom, 12)
-                    LazyVGrid(columns: grid, spacing: 20) { ForEach(items.prefix(12)) { catalogTile($0) } }
+                    LazyVGrid(columns: grid, spacing: 20) {
+                        ForEach(items.prefix(12)) { catalogTile(parted($0, slot)) }
+                    }
                 }
             }
             .task(id: key) {
@@ -1039,6 +1042,32 @@ struct AppearanceView: View {
                           " (\(found.count) rows came back in \(Probe.ms(began)))")
             }
         }
+    }
+
+    /// The R15 part a slot is about, when it is about exactly one: 27 Torso, 28 Right Arm, 29 Left Arm,
+    /// 30 Left Leg, 31 Right Leg — the asset types Roblox's own bundle details list. nil for Full Body,
+    /// Head, Build and Skin, where a package is worn whole.
+    private func slotPart(_ slot: Slot) -> Int? {
+        slot.shelf == .body ? slot.exactKind : nil
+    }
+
+    /// The row as it must be worn from this slot: a body package picked from "Left Leg" keeps only its
+    /// leg asset. An item that does not carry that part is left exactly as it is.
+    private func parted(_ item: Item, _ slot: Slot) -> Item {
+        guard let part = slotPart(slot), item.bundle, item.partTypes.contains(part) else { return item }
+        var copy = item
+        copy.part = part
+        return copy
+    }
+
+    private static func partName(_ kind: Int) -> String {
+        [27: "Torso", 28: "Right Arm", 29: "Left Arm", 30: "Left Leg", 31: "Right Leg"][kind] ?? "part \(kind)"
+    }
+
+    /// The line the owner reads for the Korblox report: which bundle, which part, and that it is only
+    /// that part. The service answers with the asset it kept (`wear: bundle 244 part=30 → asset …`).
+    private func partLine(_ item: Item, _ part: Int) -> String {
+        "part: bundle \(item.id) as \(Self.partName(part)) only — wear part=\(part), the rest of the body stays"
     }
 
     @ViewBuilder
@@ -1096,11 +1125,18 @@ struct AppearanceView: View {
         }
     }
 
-    private func owned(_ list: [Item]) -> some View {
+    private func owned(_ list: [Item], part: Int? = nil) -> some View {
         VStack(spacing: 0) {
             LazyVGrid(columns: grid, spacing: 20) {
                 ForEach(Array(list.prefix(shown))) { item in
-                    Button { store.wear(item, !item.wearing) } label: { tile(item, showCreator: false) }
+                    // In a part slot, tapping a package is "put on" even when the same package is
+                    // already worn whole — and tapping it again takes it off. `part` is what tells the
+                    // service to fold the package down to this one asset.
+                    let on = part.map { !(item.wearing && item.part == $0) } ?? !item.wearing
+                    Button {
+                        if let part, on { Probe.say(partLine(item, part)) }
+                        store.wear(item, on, part: part)
+                    } label: { tile(item, showCreator: false) }
                         .accessibilityIdentifier("inventoryItem")
                         .contextMenu {
                             Button("Change price") { priceText = item.price.map(String.init) ?? ""; pricing = item }

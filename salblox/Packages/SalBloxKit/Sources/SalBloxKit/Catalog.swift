@@ -19,6 +19,12 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
     /// package routable to the part it actually contains: Korblox Deathspeaker carries 27/28/29/30/31,
     /// while a one-part package carries exactly one of them. Optional so an old cached row still decodes.
     public var parts: [Int]?
+    /// Set when this row is worn **as one part of its package** — the asset type of the slot that was
+    /// tapped ("Left Leg" → 30). The service folds the bundle down to that one asset and leaves the
+    /// rest of the body alone; nil means the whole package goes on, which is what the Full Body slot
+    /// sends. It travels in `wear` (`{"id":244,"bundle":true,"part":30}`), so a wear replays the same
+    /// way after a relaunch.
+    public var part: Int?
 
     /// The part asset types this row carries, bundle or not.
     public var partTypes: [Int] { parts ?? (kind.map { [$0] } ?? []) }
@@ -31,10 +37,11 @@ public struct Item: Codable, Identifiable, Hashable, Sendable {
 
     public init(id: Int64, bundle: Bool = false, name: String, creator: String = "Roblox", price: Int?,
                 thumb: String? = nil, wearing: Bool = false, creatorVerified: Bool? = nil, limited: Bool? = nil,
-                kind: Int? = nil, bundleType: Int? = nil, parts: [Int]? = nil) {
+                kind: Int? = nil, bundleType: Int? = nil, parts: [Int]? = nil, part: Int? = nil) {
         self.id = id; self.bundle = bundle; self.name = name; self.creator = creator
         self.price = price; self.thumb = thumb; self.wearing = wearing; self.creatorVerified = creatorVerified
         self.limited = limited; self.kind = kind; self.bundleType = bundleType; self.parts = parts
+        self.part = part
     }
 
     public func same(_ other: Item) -> Bool { id == other.id && bundle == other.bundle }
