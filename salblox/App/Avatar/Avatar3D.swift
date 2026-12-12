@@ -1484,11 +1484,11 @@ enum AvatarScene {
 /// a 0.4 px breath on a 211 pt figure, which is what "стоит как вкопанный" looks like.
 enum Idle {
     /// ± share of the figure's height, as a uniform scale about its centre: the breath.
-    static let breath: Float = 0.025
+    static let breath: Float = 0.042
     /// A weight shift: a lean of this many degrees and a drift of `swayOfWidth` of the shoulders,
     /// slow (one full shift every ~11 s) so it reads as standing, not swaying.
-    static let swayDeg: Float = 1.2
-    static let swayOfWidth: Float = 0.02
+    static let swayDeg: Float = 2.6
+    static let swayOfWidth: Float = 0.035
     static let breathRate: Float = 1.6
     static let swayRate: Float = 0.55
 
