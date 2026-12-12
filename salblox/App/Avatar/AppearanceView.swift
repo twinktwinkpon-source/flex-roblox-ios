@@ -189,13 +189,6 @@ struct AppearanceView: View {
         ZStack(alignment: .top) {
             studio.ignoresSafeArea(edges: .top)
             BackdropPicture().ignoresSafeArea(edges: .top)
-            // The original's wash is light, and this app's chrome is white: a short fade from the
-            // page colour keeps the menu, the segmented control and the purse readable over it
-            // instead of inventing a different backdrop behind them.
-            LinearGradient(colors: [Color.bg.opacity(0.62), Color.bg.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 96).frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea(edges: .top)
-                .allowsHitTesting(false)
             // `covered` is the band the resting shelf sits over: the character is framed inside
             // what is actually visible instead of having its feet drawn behind the handle strip.
             // The camera pulls back as the sheet rises (`grown` 0…1), so the character the owner
@@ -223,26 +216,26 @@ struct AppearanceView: View {
         .clipped()
     }
 
-    /// The background the original paints behind a character.
+    /// The soft studio the original paints behind the character: one flat wash with a single broad
+    /// light in it, and nothing else — no cube, no podium, no black sheet of glass. Dark theme is a
+    /// dark grey (#3E4045 → #232428), never black: a black field around a standing figure reads as
+    /// a hole punched in the page, which is what the owner called "чёрный план". The light branch is
+    /// written out too, so the stage follows the scheme if it is ever switched. A worn backdrop still
+    /// covers all of it (`BackdropPicture` sits on top).
     ///
-    /// Taken from the avatar page itself, not invented: the mirror serves the page's own asset
-    /// (`rbxassets/_next/static/media/avatar-upsell-background.svg`), a 300×300 radial wash centred
-    /// at (105, 36.3) running #FCEDB8 → #DFC496 → #C39D76 → #B98E6A → #987251 → #836041 — a warm
-    /// cream light behind the head falling off to umber at the corners. The flat dark grey this
-    /// build used to paint was its own idea; the owner asked for the original's.
+    /// This is the 2c7cda5 stage, restored verbatim: the warm cream radial that fa7661e took from the
+    /// web page was rejected ("верни тёмно-серый"), and so was the page-coloured fade it painted over
+    /// the menu. The oval under the feet is untouched — it is `AvatarShadow` in Avatar3D.swift and no
+    /// background ever replaced it.
     private var studio: some View {
-        GeometryReader { g in
-            // 246.5 / 300 in the original's viewBox, on the screen's long side, so the falloff
-            // lands where the page's does instead of turning into a small dot.
-            let radius = max(g.size.width, g.size.height) * 0.822
-            RadialGradient(stops: [
-                .init(color: Color(red: 0.988, green: 0.929, blue: 0.722), location: 0.0),     // #FCEDB8
-                .init(color: Color(red: 0.875, green: 0.769, blue: 0.588), location: 0.197),   // #DFC496
-                .init(color: Color(red: 0.765, green: 0.616, blue: 0.463), location: 0.408),   // #C39D76
-                .init(color: Color(red: 0.725, green: 0.557, blue: 0.416), location: 0.519),   // #B98E6A
-                .init(color: Color(red: 0.596, green: 0.447, blue: 0.318), location: 0.792),   // #987251
-                .init(color: Color(red: 0.514, green: 0.376, blue: 0.255), location: 1.0),     // #836041
-            ], center: UnitPoint(x: 0.35, y: 0.20), startRadius: 0, endRadius: radius)
+        let dark = scheme != .light
+        let top: Color = dark ? Color(red: 0.243, green: 0.251, blue: 0.271) : Color(red: 0.976, green: 0.973, blue: 0.961)
+        let bottom: Color = dark ? Color(red: 0.137, green: 0.141, blue: 0.153) : Color(red: 0.898, green: 0.890, blue: 0.871)
+        let glow: Color = dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05)
+        return ZStack {
+            LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [glow, Color.clear], center: UnitPoint(x: 0.5, y: 0.44),
+                           startRadius: 12, endRadius: 300)
         }
     }
 
@@ -534,6 +527,14 @@ struct AppearanceView: View {
                 if grabLift == nil {
                     grabLift = lift
                     pullAtTop = scrollY > -30
+                    // The pull's own start, in the numbers it was decided on: a drag down that does
+                    // not reach rest is either a gesture the list took (`pullAtTop` false) or one
+                    // the sheet never saw. Without this line probe.log cannot tell those apart.
+                    let startText = String(Int(lift))
+                    let listText = pullAtTop ? "at the top" : "scrolled"
+                    let fromText = fromList ? "grid" : "handle"
+                    Probe.say("sheet: pull starts at lift " + startText + " (" + fromText + ", list "
+                              + listText + ", scrollY " + String(Int(scrollY)) + ")")
                 }
                 if fromList {
                     // "At the top" is decided when the finger lands, not on every change: the list
@@ -554,6 +555,18 @@ struct AppearanceView: View {
             .onEnded { g in
                 grabLift = nil
                 guard abs(g.translation.height) > abs(g.translation.width) else { return }
+                // A drag that ended at the resting edge is DOWN, full stop. This used to fall through
+                // the `lift > 0.5` guard and return without settling: the sheet sat at rest with
+                // `raised` still true, so the tab bar stayed hidden (and the camera kept the raised
+                // zoom) until some other gesture happened to move it. That is the "шторка не
+                // опускается" the owner hit with a finger, and it is decided here, before the guard.
+                let landed = lift <= 0.5
+                if landed {
+                    let dyText = String(Int(g.translation.height))
+                    Probe.say("sheet: pull ends down at rest (dy " + dyText + ") → settle to 0")
+                    settle(false, to: maxLift)
+                    return
+                }
                 guard lift > 0.5 || scrollY < -0.5 else { return }
                 // A flick decides on its own; a slow drag has to be past half way. Same rule as a
                 // system sheet, and the same rule the original's list uses.
@@ -562,6 +575,10 @@ struct AppearanceView: View {
                 if ahead < -90 { target = true }
                 else if ahead > 90 { target = false }
                 else { target = lift > maxLift / 2 }
+                let dyText = String(Int(g.translation.height))
+                let liftText = String(Int(lift))
+                Probe.say("sheet: pull ends dy " + dyText + " at lift " + liftText + " → "
+                          + (target ? "up" : "down"))
                 settle(target, to: maxLift)
             }
     }

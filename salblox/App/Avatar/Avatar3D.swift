@@ -490,11 +490,19 @@ struct RigBinding {
 
 enum RigBinder {
     static func bind(_ parts: [ObjGroup], rig: [AvatarRig.Bone]) -> RigBinding? {
-        guard parts.count >= 10, rig.count >= 10 else { return nil }
+        guard parts.count >= 6, rig.count >= 10 else { return nil }
         let centres = rig.map { v($0.center) }
         let sizes = rig.map { v($0.size) }
-        let avLo = parts.reduce(SIMD3<Float>(repeating: .greatestFiniteMagnitude)) { simd_min($0, $1.lo) }
-        let avHi = parts.reduce(SIMD3<Float>(repeating: -.greatestFiniteMagnitude)) { simd_max($0, $1.hi) }
+        // The skeleton is fitted to the BODY, never to everything in the OBJ. A hat with a wide brim
+        // or a sword across the back inflates the model's bounding box, and with it every fitted
+        // bone: measured on six real avatars, fitting all nineteen parts put the arm bones 1.7 units
+        // out and a whole unit up, at which point the hats were the nearest thing to the arms and
+        // won them — that is the figure the owner watched come apart. `Player*` are the body parts
+        // (`ObjGroup.isBody`); a model that names none of them that way is fitted whole.
+        let bodyIdx = parts.indices.filter { parts[$0].isBody }
+        let pool = bodyIdx.count >= 4 ? bodyIdx : Array(parts.indices)
+        let avLo = pool.reduce(SIMD3<Float>(repeating: .greatestFiniteMagnitude)) { simd_min($0, parts[$1].lo) }
+        let avHi = pool.reduce(SIMD3<Float>(repeating: -.greatestFiniteMagnitude)) { simd_max($0, parts[$1].hi) }
         let avMid = (avLo + avHi) / 2
         var rLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), rHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         for i in rig.indices {
@@ -505,28 +513,49 @@ enum RigBinder {
         let scale = (avHi - avLo) / simd_max(rHi - rLo, SIMD3<Float>(repeating: 0.001))
         let fitted = centres.map { ($0 - rMid) * scale + avMid }
 
-        // cheapest pairs first, one part per bone; whatever is left over (a hat, a held item) rides
-        // the bone nearest to it, which is what makes a hat turn with the head
+        // ONE part, ONE bone.
+        //
+        // The owner's rule, and the geometry behind it: a limb is a box lying on a box, so the bone
+        // a part belongs to is the one whose fitted box it overlaps most; the distance between
+        // centres only breaks ties and decides for a part that overlaps nothing at all (a hand past
+        // the end of its arm, a hat above the head). Two passes, because they answer two questions:
+        //
+        //   * body parts first, one part per bone. Without the one-per-bone rule a "biggest overlap
+        //     wins" sweep handed the hand's mesh to the forearm and left the hand bone empty —
+        //     measured on a real avatar, and a hand that hangs off an elbow is a tear.
+        //   * the leftovers (a hat, a held item) then ride the bone they overlap most, or the nearest.
+        //     They are allowed to share a bone with a body part, which is what makes a hat turn with
+        //     the head instead of claiming it.
         let visible = Set(rig.indices.filter { rig[$0].hasPart ?? true })
-        var pairs: [(Float, Int, Int)] = []
-        for (g, part) in parts.enumerated() {
-            for (b, target) in fitted.enumerated() where visible.contains(b) {
-                pairs.append((simd_length(part.centre - target), g, b))
+        func boneBox(_ b: Int) -> (lo: SIMD3<Float>, hi: SIMD3<Float>) {
+            let half = simd_abs(sizes[b] * scale) / 2
+            return (fitted[b] - half, fitted[b] + half)
+        }
+        func overlap(_ part: ObjGroup, _ b: Int) -> Float {
+            let box = boneBox(b)
+            let d = simd_min(part.hi, box.hi) - simd_max(part.lo, box.lo)
+            guard d.x > 0, d.y > 0, d.z > 0 else { return 0 }
+            return d.x * d.y * d.z
+        }
+        var pairs: [(Float, Float, Int, Int)] = []        // -overlap, distance, part, bone
+        for g in pool {
+            for b in visible.sorted() {
+                pairs.append((-overlap(parts[g], b), simd_length(parts[g].centre - fitted[b]), g, b))
             }
         }
-        pairs.sort { $0.0 < $1.0 }
+        pairs.sort { ($0.0, $0.1) < ($1.0, $1.1) }
         var tookPart = Set<Int>(), tookBone = Set<Int>()
         var owned: [Int: [Int]] = [:]                     // bone index -> part indices (primary first)
-        for (_, g, b) in pairs where !tookPart.contains(g) && !tookBone.contains(b) {
+        for (_, _, g, b) in pairs where !tookPart.contains(g) && !tookBone.contains(b) {
             tookPart.insert(g); tookBone.insert(b); owned[b] = [g]
         }
         for g in parts.indices where !tookPart.contains(g) {
-            var best = (Float.greatestFiniteMagnitude, 0)
-            for (b, target) in fitted.enumerated() where visible.contains(b) {
-                let d = simd_length(parts[g].centre - target)
-                if d < best.0 { best = (d, b) }
+            var best = (Float(0), Float.greatestFiniteMagnitude, 0)   // -overlap, distance, bone
+            for b in visible.sorted() {
+                let key = (-overlap(parts[g], b), simd_length(parts[g].centre - fitted[b]))
+                if (key.0, key.1) < (best.0, best.1) { best = (key.0, key.1, b) }
             }
-            owned[best.1, default: []].append(g)
+            owned[best.2, default: []].append(g)
         }
 
         var binding = RigBinding()
@@ -539,6 +568,30 @@ enum RigBinder {
             binding.boxes[bone] = (parts[primary].lo, parts[primary].hi)
         }
         binding.matched = owned.count
+
+        // A binding is only worth building if it is RIGHT. A body part that lands a fifth of the
+        // figure's height away from its bone is a limb hanging off the wrong joint, and no care in
+        // the node tree can hold that together. Measured on six real avatars: this fit keeps every
+        // body part within 9.3 % of the height, the old all-parts fit put four of the six over 17 %
+        // and one at 32.8 %. Past 15 % there is no figure to animate, and the caller draws one
+        // static mesh instead of a rig that flies apart.
+        let figure = max(avHi.y - avLo.y, 0.001)
+        var far: (Float, String) = (0, "")
+        for (b, list) in owned {
+            for g in list where parts[g].isBody {
+                let d = simd_length(parts[g].centre - fitted[b]) / figure
+                if d > far.0 { far = (d, parts[g].name + " on " + rig[b].name) }
+            }
+        }
+        let farText = String(format: "%.1f", far.0 * 100)
+        let countText = String(far.1)
+        Probe.say("rig: fitted on \(pool.count) body parts of \(parts.count) — every body part within "
+                  + farText + " % of the height of its bone (worst " + countText + ")")
+        if far.0 > 0.15 {
+            Probe.say("rig: the skeleton does not fit this body (" + farText + " % is a limb on the wrong"
+                      + " joint) — no rig, one static figure")
+            return nil
+        }
 
         // A bone the model gave no mesh for still gets a place: the service's render can come back
         // without a head — a DynamicHead asset it could not hand back, or a definition that arrived
@@ -570,8 +623,10 @@ enum RigBinder {
                 binding.pivot[bone.name] = (lower.lo + lower.hi) / 2
             }
         }
+        let heads = String(binding.parts["Head"]?.count ?? 0)
+        let torsos = String(binding.parts["UpperTorso"]?.count ?? 0)
         Probe.say("rig: bound \(binding.matched)/\(rig.count) bones to \(parts.count) parts" +
-                  " (head parts \(binding.parts["Head"]?.count ?? 0), torso \(binding.parts["UpperTorso"]?.count ?? 0))")
+                  " (head parts " + heads + ", torso " + torsos + ")")
         return binding
     }
 
@@ -686,6 +741,11 @@ final class AvatarStage3D {
     /// Where the bone tree's own origin ended up in the OBJ's coordinates: the chain of pivots
     /// re-centres the character on the root bone, so `fit` has to undo exactly that much and no more.
     var ground = SIMD3<Float>(repeating: 0)
+    /// The parts the bone tree placed, each with the position it must still have at t=0. The drift
+    /// and tear checks read these; a figure that fails either is replaced by one static mesh.
+    var parts: [(node: SCNNode, rest: SIMD3<Float>)] = []
+    /// How far the worst part sits from its rest position, as a share of the figure's height.
+    var drift: Float = 0
     var duration: Float = 0
     var clipName = ""
     var rigged = false
@@ -960,19 +1020,37 @@ enum AvatarScene {
             let grounded = !AvatarScene.clipIsPicked
             let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks,
                               stance: !chosenClip, grounded: grounded, into: stage)
-            stage.rigged = !stage.tracks.isEmpty
             stage.duration = seconds
-            stage.clipName = label
-            stage.ground = rig.rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
-            Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
-                      " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude," +
-                      " \(grounded ? "feet planted (no vertical translation)" : "as authored")")
-        } else {
-            for part in model.parts {
-                let node = SCNNode(geometry: geometry(part, model))
-                stage.body.addChildNode(node)
+            let figure = max(model.hi.y - model.lo.y, 0.001)
+            // The tear check runs on a STANCE only. A stance is what the editor shows and what the
+            // owner judged: a breath and a weight shift, where two parts that touch must stay
+            // touching. A clip a person picked is a dance — a bent knee opens the gap between the
+            // shin and the thigh on purpose, and measuring that as a tear would throw away a rig
+            // that is perfectly correct. The drift check still runs for both.
+            let torn = !chosenClip ? tear(stage, figure: figure) : 0
+            if chosenClip {
+                Probe.say("rig: tear not measured — a picked animation bends its joints on purpose," +
+                          " so only the t=0 drift applies")
             }
-            Probe.say("rig: no skeleton — the figure is one static mesh, \(model.parts.count) parts")
+            // Two measured numbers decide what the owner sees: the parts at t=0 (drift) and the parts
+            // in motion (tear). Both are shares of the height, both are written to probe.log whether
+            // they pass or fail, and a failure is never hidden behind a "no animation" line — it says
+            // what it measured and then draws a whole figure. "Лучше простое и целое, чем рваное."
+            if stage.tracks.isEmpty || stage.drift > 0.01 || torn > 0.02 {
+                let driftText = String(format: "%.2f", stage.drift * 100)
+                let tearText = String(format: "%.2f", torn * 100)
+                Probe.say("rig: the bone tree does not hold — drift " + driftText + " %, tear " + tearText
+                          + " % of the height (the lines are 1 % and 2 %): one static figure instead")
+                staticFigure(stage, model: model, binding: binding)
+            } else {
+                stage.rigged = true
+                stage.clipName = label
+                Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
+                          " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude," +
+                          " \(grounded ? "feet planted (no vertical translation)" : "as authored")")
+            }
+        } else {
+            staticFigure(stage, model: model, binding: nil)
         }
         fit(stage, lo: model.lo, hi: model.hi)
         measureStance(stage)
@@ -1103,6 +1181,7 @@ enum AvatarScene {
                               tracks: [AvatarRig.Track], stance: Bool, grounded: Bool = false,
                               into stage: AvatarStage3D) -> Int {
         var nodes: [String: SCNNode] = [:]
+        var placed: [(node: SCNNode, rest: SIMD3<Float>)] = []
         var made = 0
         // studs → the model's own units: the clip's breathing is real millimetres of the character,
         // not a number invented here.
@@ -1119,47 +1198,75 @@ enum AvatarScene {
         let rigHeight = rigHi.y - rigLo.y
         let gain: Float = rigHeight > 0.01 ? (model.hi.y - model.lo.y) / rigHeight : 1
 
+        // Every bone node is created first and put in the tree second: a rig array that is not
+        // parent-first used to attach a node straight to the body while its parts were still pushed
+        // back by a pivot nothing cancelled, and that limb hung a whole body away from its socket.
         for bone in rig {
             let node = SCNNode()
             node.name = bone.name
+            nodes[bone.name] = node
+        }
+        for bone in rig {
+            guard let node = nodes[bone.name] else { continue }
             let pivot = binding.pivot[bone.name] ?? SIMD3<Float>(repeating: 0)
             let anchor = bone.parent.flatMap { binding.pivot[$0] } ?? pivot
             node.simdPosition = pivot - anchor
-            if let parent = bone.parent, let up = nodes[parent] { up.addChildNode(node) } else { stage.body.addChildNode(node) }
-            nodes[bone.name] = node
+            if let parent = bone.parent, let up = nodes[parent] {
+                up.addChildNode(node)
+            } else {
+                stage.body.addChildNode(node)
+            }
+        }
 
-            // the parts this bone owns hang off it, pushed back by the pivot so the character keeps
-            // the pose the service drew — only the joints move
+        // The parts, exactly one bone each. The part's own centre is its node's origin (the geometry
+        // is written around that centre), so all the bone has to carry is the offset from its pivot:
+        // at rest the mesh sits precisely where the service drew it, and a turned joint turns it
+        // about that joint — nothing is left at a service coordinate that the animation then drags
+        // away. This is the -pivot-of-the-whole-model bug, written the other way round.
+        for bone in rig {
+            guard let node = nodes[bone.name] else { continue }
+            let pivot = binding.pivot[bone.name] ?? SIMD3<Float>(repeating: 0)
             for part in binding.parts[bone.name] ?? [] {
-                let mesh = SCNNode(geometry: geometry(part, model))
-                mesh.simdPosition = -pivot
+                let mesh = SCNNode(geometry: geometry(part, model, at: part.centre))
+                mesh.name = part.name
+                mesh.simdPosition = part.centre - pivot
                 node.addChildNode(mesh)
+                placed.append((mesh, part.centre))
             }
             // The head is the one part a figure cannot do without. When the model came back with no
             // mesh for it — a DynamicHead asset the renderer did not hand back — a block of the rig's
             // own Head size stands at the neck, in the look's own skin colour, so the avatar is never
             // headless. Everything else (an arm, a foot) is reported instead of invented.
-            if bone.name == "Head", (binding.parts["Head"] ?? []).isEmpty, let box = binding.boxes["Head"] {
-                let size = box.hi - box.lo
-                let block = SCNBox(width: CGFloat(max(size.x, 0.2)), height: CGFloat(max(size.y, 0.2)),
-                                   length: CGFloat(max(size.z, 0.2)),
-                                   chamferRadius: CGFloat(max(simd_reduce_min(size), 0.1) * 0.12))
-                let skin = SCNMaterial()
-                skin.diffuse.contents = AvatarScene.headSkin ?? UIColor(white: 0.64, alpha: 1)
-                skin.lightingModel = .physicallyBased
-                skin.roughness.contents = 0.9
-                block.materials = [skin]
-                let stand = SCNNode(geometry: block)
-                stand.name = "HeadStandIn"
-                stand.simdPosition = (box.lo + box.hi) / 2 - pivot
+            if bone.name == "Head", (binding.parts["Head"] ?? []).isEmpty, let box = binding.boxes["Head"],
+               let stand = standInHead(box, at: (box.lo + box.hi) / 2 - pivot) {
                 node.addChildNode(stand)
-                Probe.say("head: the model has none — a \(String(format: "%.2f", size.y))-unit stand-in stands at the neck," +
-                          " skin \(AvatarScene.headSkin == nil ? "default grey" : "from the look")")
             } else if bone.name != "Head", bone.hasPart != false, (binding.parts[bone.name] ?? []).isEmpty {
                 Probe.say("rig: no mesh for \(bone.name) in this model — the bone is there, nothing hangs on it")
             }
             made += 1
         }
+
+        // The check the owner asked for, on the tree that was just built: at t=0 every part is still
+        // where the service drew it, within 1 % of the figure's height. Everything below is that
+        // number in the unit he can check: percent of the height.
+        let ground = rig.first(where: { $0.parent == nil }).flatMap { binding.pivot[$0.name] } ?? .zero
+        stage.ground = ground
+        var worst: Float = 0
+        for p in placed {
+            let want = stage.body.convertPosition(SCNVector3(p.rest.x - ground.x, p.rest.y - ground.y,
+                                                            p.rest.z - ground.z), to: nil)
+            let got = p.node.worldPosition
+            let d = simd_length(SIMD3<Float>(got.x - want.x, got.y - want.y, got.z - want.z))
+            if d > worst { worst = d }
+        }
+        let figure = max(model.hi.y - model.lo.y, 0.001)
+        stage.parts = placed
+        stage.drift = worst / figure
+        let driftText = String(format: "%.3f", worst)
+        let shareText = String(format: "%.2f", worst / figure * 100)
+        let partsText = String(placed.count)
+        Probe.say("rig: part drift at t=0 — worst " + driftText + " units = " + shareText
+                  + " % of the height over " + partsText + " parts")
         for track in tracks {
             guard let node = nodes[track.name] else { continue }
             guard let playing = BoneTrack(track, rest: node.simdPosition, gain: gain,
@@ -1170,9 +1277,117 @@ enum AvatarScene {
         return made
     }
 
+    /// How far the parts that touch at rest are pulled apart by the clip, as a share of the height.
+    ///
+    /// This is the number behind "руки ноги и голова рвутся в разные стороны". A part bound to the
+    /// wrong bone does not move rigidly with its neighbours — it orbits a joint on the other side of
+    /// the body — and the gap that opens is exactly what the eye reads as a torn figure. Measured on
+    /// six real avatars a correct binding keeps it under 1 % of the height; the old mapping opened
+    /// 1.3–3.6 % and moved whole arms with a leg.
+    private static func tear(_ stage: AvatarStage3D, figure: Float) -> Float {
+        guard stage.parts.count > 1, !stage.tracks.isEmpty, stage.duration > 0.01, figure > 0.01 else { return 0 }
+        // In the body's own space, never in the world: the turntable under it carries the breath and
+        // the yaw the render tick applies, and a 2.5 % scale on a 3-unit gap is 0.07 of a unit —
+        // enough to read as a tear in a measurement that was supposed to be about the rig.
+        func place(_ node: SCNNode) -> SIMD3<Float> {
+            let p = stage.body.convertPosition(node.worldPosition, from: nil)
+            return SIMD3<Float>(p.x, p.y, p.z)
+        }
+        let n = stage.parts.count
+        let rest = stage.parts.map { place($0.node) }
+        var pairs: [(Int, Int, Float)] = []               // part, part, the gap at rest
+        for i in 0..<n {
+            for j in (i + 1)..<n {
+                let d = simd_length(rest[i] - rest[j])
+                if d < figure * 0.25 { pairs.append((i, j, d)) }
+            }
+        }
+        guard !pairs.isEmpty else { return 0 }
+        let saved = stage.tracks.map { ($0.node.simdPosition, $0.node.simdOrientation) }
+        var worst: Float = 0, when: Float = 0
+        let steps = 12
+        for step in 0...steps {
+            let at = stage.duration * Float(step) / Float(steps)
+            for track in stage.tracks {
+                let (place, turn) = track.track.sample(at)
+                track.node.simdPosition = place
+                track.node.simdOrientation = turn
+            }
+            for (i, j, gapAtRest) in pairs {
+                let gap = simd_length(place(stage.parts[i].node) - place(stage.parts[j].node))
+                if abs(gap - gapAtRest) > worst { worst = abs(gap - gapAtRest); when = at }
+            }
+        }
+        for (i, track) in stage.tracks.enumerated() {
+            track.node.simdPosition = saved[i].0
+            track.node.simdOrientation = saved[i].1
+        }
+        let shareText = String(format: "%.2f", worst / figure * 100)
+        let whenText = String(format: "%.1f", when)
+        let pairsText = String(pairs.count)
+        Probe.say("rig: parts in motion — the widest gap opens " + shareText + " % of the height over "
+                  + pairsText + " touching pairs (t=" + whenText + " s)")
+        return worst / figure
+    }
+
+    /// The figure as one piece of geometry, no bone tree — what the editor shows when the rig cannot
+    /// be guaranteed to hold the parts together. It cannot tear: nothing is bound, and the only
+    /// motion is `Idle.pose` on the root (the 2.5 % breath and the 1.2° weight shift). The owner's
+    /// rule for this: "лучше простое и целое, чем рваное".
+    private static func staticFigure(_ stage: AvatarStage3D, model: AvatarModel, binding: RigBinding?) {
+        for child in stage.body.childNodes { child.removeFromParentNode() }
+        stage.tracks = []
+        stage.parts = []
+        stage.drift = 0
+        stage.rigged = false
+        stage.duration = 0
+        stage.clipName = ""
+        stage.ground = .zero
+        for part in model.parts {
+            let node = SCNNode(geometry: geometry(part, model))
+            node.name = part.name
+            stage.body.addChildNode(node)
+        }
+        if let box = binding?.boxes["Head"], (binding?.parts["Head"] ?? []).isEmpty,
+           let stand = standInHead(box, at: (box.lo + box.hi) / 2) {
+            stage.body.addChildNode(stand)
+        }
+        Probe.say("rig: one static mesh — \(model.parts.count) parts, nothing moves but the root's sway")
+    }
+
+    /// A block of the rig's own Head size, in the look's own skin colour: the one part a figure
+    /// cannot do without. `at` is its centre in the frame it is being added to (the bone's own space
+    /// under the rig, the model's space in the static figure).
+    private static func standInHead(_ box: (lo: SIMD3<Float>, hi: SIMD3<Float>),
+                                    at place: SIMD3<Float>) -> SCNNode? {
+        let size = box.hi - box.lo
+        guard size.y > 0.01 else { return nil }
+        let block = SCNBox(width: CGFloat(max(size.x, 0.2)), height: CGFloat(max(size.y, 0.2)),
+                           length: CGFloat(max(size.z, 0.2)),
+                           chamferRadius: CGFloat(max(simd_reduce_min(size), 0.1) * 0.12))
+        let skin = SCNMaterial()
+        skin.diffuse.contents = AvatarScene.headSkin ?? UIColor(white: 0.64, alpha: 1)
+        skin.lightingModel = .physicallyBased
+        skin.roughness.contents = 0.9
+        block.materials = [skin]
+        let stand = SCNNode(geometry: block)
+        stand.name = "HeadStandIn"
+        stand.simdPosition = place
+        let heightText = String(format: "%.2f", size.y)
+        let skinText = AvatarScene.headSkin == nil ? "default grey" : "from the look"
+        Probe.say("head: the model has none — a " + heightText + "-unit stand-in stands at the neck, skin " + skinText)
+        return stand
+    }
+
     /// One part as geometry. Vertex colours are not in the OBJ; the material names the MTL entry,
     /// which names either a texture or a flat colour.
-    private static func geometry(_ part: ObjGroup, _ model: AvatarModel) -> SCNGeometry {
+    ///
+    /// `centre` is where the vertices are written around: a part hung on a bone has its own bbox
+    /// centre as its node's origin, so the node's position is the part's offset from the joint and
+    /// the rest pose is exact to the vertex. The static figure passes zero and keeps the service's
+    /// own coordinates.
+    private static func geometry(_ part: ObjGroup, _ model: AvatarModel,
+                                at centre: SIMD3<Float> = SIMD3<Float>(repeating: 0)) -> SCNGeometry {
         func source(_ values: [Float], _ semantic: SCNGeometrySource.Semantic, _ width: Int) -> SCNGeometrySource {
             let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
             return SCNGeometrySource(data: data, semantic: semantic, vectorCount: values.count / width, usesFloatComponents: true,
@@ -1182,7 +1397,13 @@ enum AvatarScene {
         let index = (0..<Int32(part.corners)).map { $0 }
         let element = SCNGeometryElement(data: index.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
                                          primitiveCount: part.corners / 3, bytesPerIndex: MemoryLayout<Int32>.size)
-        let built = SCNGeometry(sources: [source(part.positions, .vertex, 3), source(part.normals, .normal, 3),
+        var verts = part.positions
+        for i in stride(from: 0, to: verts.count - 2, by: 3) {
+            verts[i] -= centre.x
+            verts[i + 1] -= centre.y
+            verts[i + 2] -= centre.z
+        }
+        let built = SCNGeometry(sources: [source(verts, .vertex, 3), source(part.normals, .normal, 3),
                                           source(part.uvs, .texcoord, 2)], elements: [element])
         let m = SCNMaterial()
         m.lightingModel = .lambert

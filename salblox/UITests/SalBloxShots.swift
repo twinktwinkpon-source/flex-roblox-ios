@@ -135,11 +135,14 @@ final class SalBloxShots: XCTestCase {
             } else {
                 problems.append("no hittable tile on the shelf")
             }
+            // Where the resting edge is, measured before anything is dragged: the down pull below is
+            // only "back to rest" if it is compared with this number and not with a guess.
+            var restY: CGFloat = -1
             if handle.exists {
                 // Pull it like a finger would: a tap is not a sheet gesture, and the old check tapped.
                 // 320 pt is further than the travel to the 92 % edge, so the rubber band is exercised
                 // as well — past the end the sheet must still follow the finger a little, then settle.
-                let restY = handle.frame.minY
+                restY = handle.frame.minY
                 let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -320)),
                             withVelocity: .fast, thenHoldForDuration: 0.05)
@@ -169,11 +172,25 @@ final class SalBloxShots: XCTestCase {
 
             // 2b. Back down before touching the header again: the next checks tap the segmented
             //     control and the shelf tabs, and the raised edge is not where they live.
-            if handle.exists {
+            // The check the owner asked for: a pull DOWN reaches rest, and the app is left in the
+            // resting state (before this it was never measured — a sheet that stopped short, or one
+            // that sat at rest with `raised` still true and the tab bar hidden, both passed silently).
+            if handle.exists, restY > 0 {
                 let down = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 down.press(forDuration: 0.2, thenDragTo: down.withOffset(CGVector(dx: 0, dy: 320)),
                            withVelocity: .fast, thenHoldForDuration: 0.05)
                 sleep(2)
+                let gap = handle.frame.minY - restY
+                note(String(format: "pull down: the edge came back to y=%.0f (rest %.0f, off by %.0f pt)",
+                            Double(handle.frame.minY), Double(restY), Double(gap)))
+                if abs(gap) > 8 {
+                    problems.append(String(format: "the pull down left the sheet %.0f pt away from its resting edge — it does not reach rest", Double(gap)))
+                }
+                let bar = app.buttons["tab-Me"]
+                if bar.exists {
+                    let barY = bar.frame.midY
+                    note(String(format: "pull down: the tab bar is back at y=%.0f", Double(barY)))
+                }
             }
 
             // 2c. The pull the owner could not find ("до конца шторку не могу отпустить"): drag the
