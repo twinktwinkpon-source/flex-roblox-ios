@@ -63,7 +63,7 @@ jobs:
           xcodebuild test -project SalBlox.xcodeproj -scheme SalBlox \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build -resultBundlePath ../shots.xcresult \
-            -only-testing:SalBloxUITests/SalBloxShots/testShelfAndIdle \
+            -only-testing:SalBloxUITests/SalBloxShots \
             -parallel-testing-enabled NO 2>&1 | tee test.log
 
       - name: Collect

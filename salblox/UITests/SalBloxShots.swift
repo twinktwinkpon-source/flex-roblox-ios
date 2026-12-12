@@ -61,13 +61,13 @@ final class SalBloxShots: XCTestCase {
             note("avatar3D \(r(stage))")
             shot("00 avatar mounted")
             let band = stage.insetBy(dx: 6, dy: 6)
-            let landed = awaitRedress(band)
-            if landed {
-                sleep(6)                          // the new textures settle
-                note("copy: the skin's look landed — the frames below are the copied figure")
-            } else {
-                note("copy: the stage never changed — the copied look may not have arrived (the Animations shelf below is where that is decided)")
-            }
+            // The copy the lane launched with needs the model, its look and the re-dress that puts
+            // the skin's own stance on the rig — measured on this runner, ~60 s from the stage
+            // appearing. A frame-to-frame detector cannot see that swap: the copied look differs
+            // from the first one by about as many pixels as one breath does (measured 9.8 % vs 9.7 %
+            // of the band), so this waits the time out and says so instead of guessing.
+            sleep(70)
+            note("the idle frames below are 70 s after the stage appeared — the copy's re-dress is behind them (probe.log names the look that was installed)")
 
             let a = app.screenshot()
             shot("01 idle a")
@@ -332,100 +332,118 @@ final class SalBloxShots: XCTestCase {
             } else {
                 problems.append("the Body shelf never appeared (no shelf-Body button)")
             }
-
-            // 5. Animations: the shelf has to say what is playing, offer packages to put on, and
-            //    actually change the stance when one is picked.
-            let animations = app.buttons["shelf-Animations"]
-            if animations.waitForExistence(timeout: 25) {
-                // The shelf strip is a horizontal scroller: the last tab is past the right edge of
-                // the screen and tapping it there raises "Activation point invalid". Judged by the
-                // frame, never by `isHittable` on an element that is off screen.
-                let strip = app.scrollViews["shelfTabs"]
-                var tries = 0
-                while animations.frame.maxX > app.windows.firstMatch.frame.maxX - 8, tries < 4, strip.exists {
-                    strip.swipeLeft()
-                    sleep(1)
-                    tries += 1
-                }
-                animations.tap()
-                // The packages come from /search on the service, so they are a round trip away: wait
-                // for the first one instead of trusting a fixed sleep on a software renderer.
-                let firstChoice = app.buttons.matching(identifier: "animationChoice").firstMatch
-                _ = firstChoice.waitForExistence(timeout: 40)
-                sleep(2)
-                shot("07 animations")
-                let now = any("animationNow")
-                let choices = app.buttons.matching(identifier: "animationChoice")
-                note("animations: playing line=\(now.exists) packages=\(choices.count)")
-                if !now.exists { problems.append("the Animations shelf shows no playing line") }
-                if choices.count == 0 { problems.append("the Animations shelf listed no animation packages") }
-                if now.exists {
-                    let line = now.label.replacingOccurrences(of: "\n", with: " ")
-                    note("animations: playing \"\(line)\"")
-                    // The owner's skin's own animation was a 23 s emote ("BFY_ReverseStare_v4")
-                    // sitting in the Idle slot. The stance gate must have refused it: what is bound
-                    // has to be an idle, not that clip at full amplitude.
-                    if line.contains("23 s") || line.uppercased().contains("BFY") {
-                        problems.append("the skin's own emote is on the rig (\"\(line)\") — the stance gate let a walk/dance through")
-                    }
-                    if !line.contains("bones ·") {
-                        problems.append("no clip is bound after the copy (\"\(line)\") — the skin's idle did not arrive; probe.log says whether it was read or refused")
-                    }
-                }
-
-                if choices.count > 0 {
-                    let before = now.label
-                    var pick: XCUIElement?
-                    for i in 0..<min(choices.count, 6) {
-                        let c = choices.element(boundBy: i)
-                        if !c.label.hasSuffix(", playing") { pick = c; break }
-                    }
-                    if let pick {
-                        note("animations: picking \(pick.label)")
-                        pick.tap()
-                        // one /anim round trip: the service reads the clip, the app plays it
-                        var changed = false
-                        for _ in 0..<25 {
-                            sleep(1)
-                            if any("animationNow").label != before { changed = true; break }
-                        }
-                        let after = any("animationNow").label
-                        note("animations: playing line \(changed ? "changed" : "UNCHANGED") — \"\(after)\"")
-                        shot("08 animation applied")
-                        if !changed { problems.append("picking an animation package did not change what the character plays") }
-                    } else {
-                        note("animations: every listed package is already playing")
-                    }
-
-                    // The pick above is a person's tap and is allowed to dance — that path is not
-                    // touched. But the run must not end with the character dancing: the owner's rule
-                    // is that the figure in the editor STANDS, so put the build's own stance back and
-                    // say what the shelf showed afterwards.
-                    let reset = app.buttons["animationReset"]
-                    let screenNow = app.windows.firstMatch.frame
-                    if reset.exists, reset.frame.maxY < screenNow.maxY - 40 {
-                        reset.tap()
-                        sleep(3)
-                        let back = any("animationNow").label.replacingOccurrences(of: "\n", with: " ")
-                        note("animations: back to the stance — \"\(back)\"")
-                        shot("08b back to the stance")
-                        if !back.contains("Rthro idle") {
-                            problems.append("the Rthro idle row did not put the stance back (\"\(back)\")")
-                        }
-                    } else {
-                        problems.append("the Rthro idle row is not reachable on the Animations shelf (y=\(Int(reset.frame.minY)))")
-                    }
-                }
-            } else {
-                problems.append("no Animations shelf tab")
-            }
         } else {
             problems.append("no Customize tab: the body part slots could not be checked")
         }
 
+        finish()
+    }
+
+    /// The Animations shelf, in its own launch.
+    ///
+    /// It used to be the last section of the test above, and on this runner it died there with
+    /// "Failed to get matching snapshots: Timed out while evaluating UI query" — the accessibility
+    /// query fired while the app's main thread was still laying the panel out on top of a copied
+    /// skin's re-dress. A fresh launch with nothing else driven leaves a much smaller tree, and the
+    /// profile on disk is now the copied one, so the shelf opens on the stance that copy carried.
+    func testZAnimationsShelf() {
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
+        sleep(10)
+        // Give the launch's own re-dress (model parse + carried idle) time to finish before the first
+        // snapshot: a query into that storm is what killed the old position of this section.
+        let customize = app.buttons["tab-Customize"]
+        if customize.waitForExistence(timeout: 40) {
+            customize.tap(); sleep(4)
+        } else {
+            problems.append("no Customize tab on the second launch")
+        }
+        let animations = app.buttons["shelf-Animations"]
+        if animations.waitForExistence(timeout: 30) {
+            let strip = app.scrollViews["shelfTabs"]
+            var tries = 0
+            while animations.frame.maxX > app.windows.firstMatch.frame.maxX - 8, tries < 4, strip.exists {
+                strip.swipeLeft()
+                sleep(1)
+                tries += 1
+            }
+            animations.tap()
+            sleep(10)
+            let firstChoice = app.buttons.matching(identifier: "animationChoice").firstMatch
+            _ = firstChoice.waitForExistence(timeout: 60)
+            sleep(2)
+            shot("07 animations")
+            let now = any("animationNow")
+            let choices = app.buttons.matching(identifier: "animationChoice")
+            note("animations: playing line=\(now.exists) packages=\(choices.count)")
+            if !now.exists { problems.append("the Animations shelf shows no playing line") }
+            if choices.count == 0 { problems.append("the Animations shelf listed no animation packages") }
+            if now.exists {
+                let line = now.label.replacingOccurrences(of: "\n", with: " ")
+                note("animations: playing \"\(line)\"")
+                // The skin this profile was copied from carried a 23 s emote ("BFY_ReverseStare_v4")
+                // in its Idle slot, and the copy brought a real idle instead. Neither the emote nor a
+                // dance may be on the rig: an idle is what the stand holds.
+                if line.contains("23 s") || line.uppercased().contains("BFY") {
+                    problems.append("the skin's own emote is on the rig (\"\(line)\") — the stance gate let a walk/dance through")
+                }
+                if !line.contains("bones ·") {
+                    problems.append("no clip is bound on the copied profile (\"\(line)\") — the skin's idle did not arrive; probe.log says whether it was read or refused")
+                }
+            }
+
+            if choices.count > 0 {
+                let before = now.label
+                var pick: XCUIElement?
+                for i in 0..<min(choices.count, 6) {
+                    let c = choices.element(boundBy: i)
+                    if !c.label.hasSuffix(", playing") { pick = c; break }
+                }
+                if let pick {
+                    note("animations: picking \(pick.label)")
+                    pick.tap()
+                    var changed = false
+                    for _ in 0..<25 {
+                        sleep(1)
+                        if any("animationNow").label != before { changed = true; break }
+                    }
+                    let after = any("animationNow").label.replacingOccurrences(of: "\n", with: " ")
+                    note("animations: playing line \(changed ? "changed" : "UNCHANGED") — \"\(after)\"")
+                    shot("08 animation applied")
+                    if !changed { problems.append("picking an animation package did not change what the character plays") }
+                } else {
+                    note("animations: every listed package is already playing")
+                }
+
+                // The pick above is a person's tap and is allowed to dance — that path is not
+                // touched. But the run must not end with the character dancing: the owner's rule is
+                // that the figure in the editor STANDS, so put the build's own stance back.
+                let reset = app.buttons["animationReset"]
+                if reset.exists, reset.frame.maxY < app.windows.firstMatch.frame.maxY - 40 {
+                    reset.tap()
+                    sleep(3)
+                    let back = any("animationNow").label.replacingOccurrences(of: "\n", with: " ")
+                    note("animations: back to the stance — \"\(back)\"")
+                    shot("08b back to the stance")
+                    if !back.contains("Rthro idle") {
+                        problems.append("the Rthro idle row did not put the stance back (\"\(back)\")")
+                    }
+                } else {
+                    problems.append("the Rthro idle row is not reachable on the Animations shelf")
+                }
+            }
+        } else {
+            problems.append("no Animations shelf tab")
+        }
+
+        finish("report-animations")
+    }
+
+    /// The report, its attachment and the one assertion every test ends with.
+    private func finish(_ reportName: String = "report") {
         let report = (["=== SalBlox shots run ==="] + notes + problems.map { "PROBLEM: " + $0 }).joined(separator: "\n")
         print(report)
-        attach(report, name: "report")
+        attach(report, name: reportName)
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: " | "))
     }
 
@@ -446,27 +464,6 @@ final class SalBloxShots: XCTestCase {
             if f.height > 1, f.width > 1 { return f }
         }
         return nil
-    }
-
-    /// Wait for the copied skin's look to reach the stage: the re-dress replaces the figure, which is
-    /// a big frame-to-frame change in the avatar band, while a standing stance is a few percent. The
-    /// caller takes its idle frames after this returns, so they are frames of the copy and not of the
-    /// first look being swapped out underneath them.
-    private func awaitRedress(_ region: CGRect, timeout: Int = 75) -> Bool {
-        var last = app.screenshot()
-        var waited = 0
-        while waited < timeout {
-            sleep(1)
-            let now = app.screenshot()
-            let d = pixelDiff(last, now, region: region)
-            last = now
-            waited += 1
-            if d.total > 0, Double(d.changed) / Double(d.total) > 0.25 {
-                note("copy: the stage changed \(Int(Double(d.changed) / Double(d.total) * 100))% after \(waited) s")
-                return true
-            }
-        }
-        return false
     }
 
     private func shot(_ name: String) {
