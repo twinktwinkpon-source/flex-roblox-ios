@@ -807,10 +807,10 @@ enum AvatarScene {
     /// False for a stance that came with a skin, true for a clip a person tapped on the shelf. A
     /// stance has to stand on the floor; a chosen animation is allowed to leave it (a dance jumps).
     private static var picked = false
-    /// True for the animation a skin carried (a copy, a wear, the saved profile). It is played as
-    /// authored — full amplitude, the pose the creator made — and still grounded: the clip's own
-    /// vertical translation is dropped and its keys eased, so a Ninja crouch breathes on the stand
-    /// instead of hopping off it.
+    /// True for the animation a skin carried (a copy, a wear, the saved profile). It used to be played
+    /// as authored on the stand; since build 62 a carried clip is KEPT on the profile and never bound
+    /// by the store (`keep`), so this mode is only reachable if a future path decides to show one. It
+    /// still means "full amplitude, pose as the creator made it, feet planted".
     private static var carried = false
 
     static func setClip(_ clip: AnimationClip?, picked: Bool = false, carried: Bool = false) {

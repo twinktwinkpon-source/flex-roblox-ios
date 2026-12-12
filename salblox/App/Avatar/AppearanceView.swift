@@ -1121,18 +1121,53 @@ struct AppearanceView: View {
             .accessibilityIdentifier("moreRows")
     }
 
+    /// One row of the skin's own clips. A struct rather than a tuple because `ForEach` needs a key
+    /// path and Swift has no key paths to tuple elements.
+    private struct SkinClip: Identifiable {
+        let name: String
+        let id: Int64
+    }
+
+    /// The clips the last skin brought — plus the one kept on the profile, which is what survives a
+    /// relaunch (`lookAnimations` is per-look and rebuilt on the next install). Listing them is the
+    /// whole of "the skin's animation stays available": none of them is played until a finger taps
+    /// one, and the character in the editor stands in the idle this build ships.
+    private var skinClips: [SkinClip] {
+        var out = store.lookAnimations.sorted { $0.key < $1.key }.map { SkinClip(name: $0.key, id: $0.value) }
+        if let kept = store.profile.animation, let name = store.profile.animationName,
+           !out.contains(where: { $0.id == kept }) {
+            out.insert(SkinClip(name: name, id: kept), at: 0)
+        }
+        return out
+    }
+
+    /// What the "Playing" box says under the name. A kept clip is named there on purpose: it is the
+    /// line that tells the owner the Ninja's animation is still his, one tap away, while the figure
+    /// on the stand is the build's own idle.
+    private var playingSubtitle: String {
+        if store.profile.animationPicked, let id = store.profile.animation {
+            return "Animation asset \(id)"
+        }
+        if let kept = store.profile.animation, let name = store.profile.animationName {
+            return "Kept from the skin you copied: \(name) (asset \(kept)) — tap it below to play"
+        }
+        return "The stance this build ships with"
+    }
+
     /// The Animations shelf: what the character is playing, and every animation package the catalog
     /// offers to put on instead — the skin's own included, once a copied avatar brought one.
     private var animationPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Playing").font(.builder(20, .bold)).frame(height: 24)
             VStack(alignment: .leading, spacing: 3) {
-                Text(store.profile.animationName ?? "Rthro idle").font(.builder(15.5, .medium)).lineLimit(1)
-                Text(store.profile.animation.map { "Animation asset \($0)" } ?? "The stance this build ships with")
-                    .font(.builder(12.5)).foregroundStyle(Color.faint).lineLimit(1)
+                Text(store.profile.animationPicked ? (store.profile.animationName ?? "Animation") : "Rthro idle")
+                    .font(.builder(15.5, .medium)).lineLimit(1)
+                Text(playingSubtitle)
+                    .font(.builder(12.5)).foregroundStyle(Color.faint).lineLimit(2)
                 // What is actually bound to the skeleton — the clip the service read, not the name the
-                // shelf printed: a copied skin's own idle is a real KeyframeSequence with its own bones
-                // and length, and this is the line that says it arrived and loops.
+                // shelf printed: a picked clip is a real KeyframeSequence with its own bones and
+                // length, and this is the line that says it arrived and loops. A skin's clip that was
+                // only KEPT is not here, because nothing of it is on the rig.
                 if let clip = AvatarScene.clip {
                     // The name comes first, the way the original names the clip it is playing: it is
                     // what tells "Locomotion_Ninja_Idle_v2" from a random emote at a glance — and what
@@ -1147,27 +1182,34 @@ struct AppearanceView: View {
             .accessibilityIdentifier("animationNow")
 
             // What the copied skin brought with it: an outfit definition carries its animations
-            // (`Idle`, `Run`, …) and the service reads them out of it. Listing them here is what makes
-            // "copy this avatar" copy its stance too — one tap, any of them.
-            if !store.lookAnimations.isEmpty {
+            // (`Idle`, `Run`, …) and the service reads them out of it. The skin's clip is NOT put on
+            // the stand by itself — the editor is the stance, as in the original — so this list is
+            // where it lives until the owner picks one.
+            if !skinClips.isEmpty {
                 Text("From this look").font(.builder(20, .bold)).frame(height: 24).padding(.top, 22)
-                Text("The skin you copied brought these with it.")
+                Text("The skin you copied brought these with it. The character stands in its own idle until you pick one.")
                     .font(.builder(12.5)).foregroundStyle(Color.faint).padding(.top, 2)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(store.lookAnimations.keys.sorted(), id: \.self) { name in
-                            let id = store.lookAnimations[name] ?? 0
-                            let on = store.profile.animation == id
+                        ForEach(skinClips) { clip in
+                            let on = store.profile.animationPicked && store.profile.animation == clip.id
+                            let kept = !store.profile.animationPicked && store.profile.animation == clip.id
                             Button {
-                                Task { await store.play(animation: id, named: name, picked: true) }
+                                Task { await store.play(animation: clip.id, named: clip.name, picked: true) }
                             } label: {
-                                Text(name).font(.builder(13.5)).lineLimit(1)
-                                    .padding(.horizontal, 11).frame(height: 28)
-                                    .foregroundStyle(on ? Color.bg : Color.faint)
-                                    .background(on ? Color.ink : Color.tile, in: RoundedRectangle(cornerRadius: 8))
+                                HStack(spacing: 5) {
+                                    Text(clip.name).font(.builder(13.5)).lineLimit(1)
+                                    if kept {
+                                        Text("kept").font(.builder(10.5))
+                                            .foregroundStyle(on ? Color.bg : Color.faint)
+                                    }
+                                }
+                                .padding(.horizontal, 11).frame(height: 28)
+                                .foregroundStyle(on ? Color.bg : Color.faint)
+                                .background(on ? Color.ink : Color.tile, in: RoundedRectangle(cornerRadius: 8))
                             }
-                            .accessibilityIdentifier("lookAnimation-\(name)")
-                            .accessibilityLabel(on ? "\(name), playing" : name)
+                            .accessibilityIdentifier("lookAnimation-\(clip.name)")
+                            .accessibilityLabel(on ? "\(clip.name), playing" : (kept ? "\(clip.name), kept — tap to play" : clip.name))
                         }
                     }
                 }
@@ -1179,17 +1221,17 @@ struct AppearanceView: View {
             // has to be one of the choices as well, not a state you can only get back by relaunching.
             Button { store.restoreIdle() } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: store.profile.animation == nil ? "checkmark" : "arrow.uturn.backward")
+                    Image(systemName: store.profile.animationPicked ? "arrow.uturn.backward" : "checkmark")
                         .font(.system(size: 12, weight: .semibold))
                     Text("Rthro idle").font(.builder(13.5))
                     Text("the stance this build ships with").font(.builder(11.5)).foregroundStyle(Color.faint)
                 }
-                .foregroundStyle(store.profile.animation == nil ? Color.ink : Color.faint)
+                .foregroundStyle(store.profile.animationPicked ? Color.faint : Color.ink)
                 .padding(.horizontal, 11).frame(height: 30)
                 .background(Color.tile, in: RoundedRectangle(cornerRadius: 8))
             }
             .accessibilityIdentifier("animationReset")
-            .accessibilityLabel(store.profile.animation == nil ? "Rthro idle, playing" : "Rthro idle")
+            .accessibilityLabel(store.profile.animationPicked ? "Rthro idle" : "Rthro idle, playing")
             if animationChoices.isEmpty {
                 ProgressView().tint(Color.faint).frame(maxWidth: .infinity).padding(.top, 18)
             } else {
@@ -1218,8 +1260,12 @@ struct AppearanceView: View {
         }
     }
 
+    /// A package row is "playing" only if a person's tap put it there and it is still the one being
+    /// shown: a clip only KEPT from a skin must not wear a checkmark, because the figure is standing
+    /// in the build's idle.
     private func playing(_ item: Item) -> Bool {
-        item.bundle ? store.profile.animationName == item.name : store.profile.animation == item.id
+        guard store.profile.animationPicked else { return false }
+        return item.bundle ? store.profile.animationName == item.name : store.profile.animation == item.id
     }
 
     private func chooseAnimation(_ item: Item) {

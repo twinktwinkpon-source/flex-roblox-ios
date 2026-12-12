@@ -93,11 +93,17 @@ final class Store: ObservableObject {
         Task {
             if await AvatarScene.prepare() { modelVersion = 1 }
             if let saved = profile.animation {
-                // the clip the character was playing last time: on the rig before the first frame, and
-                // played the way it was adopted — a clip that came from a skin (picked == false) is
-                // carried, so it is authored and feet-planted; one a finger chose stays picked.
-                await play(animation: saved, named: profile.animationName,
-                           picked: profile.animationPicked, carried: !profile.animationPicked)
+                if profile.animationPicked {
+                    // one a finger chose on the shelf is put back on the rig exactly as it was
+                    await play(animation: saved, named: profile.animationName, picked: true)
+                } else {
+                    // a clip a skin carried is KEPT, never played: the editor always opens on the idle
+                    // this build ships, the way Roblox's own editor does. The id stays on the profile
+                    // so the Animations shelf still lists it and one tap can play it.
+                    AvatarScene.setClip(nil)
+                    let kept = "anim: kept clip " + String(saved) + " from a skin → editor stands default idle (not picked, still on the profile)"
+                    Probe.say(kept)
+                }
             }
         }
         needsName = stored == nil || profile.username.isEmpty
@@ -405,52 +411,73 @@ final class Store: ObservableObject {
     /// `modelVersion` is bumped so every live stage re-dresses with the new keys. The clip itself is
     /// the service's reading of the animation asset — the phone never parses Roblox's binary.
     /// `picked` records that a person tapped this row on the shelf: the next skin that carries a
-    /// stance of its own must not take it away. A stance that arrived with a copied skin keeps it
-    /// `false`, which is what lets a second copy bring its own idle instead of the first one staying.
+    /// stance of its own must not take it away, and only a picked clip is allowed on the rig.
     ///
-    /// **A clip nobody picked is played as authored.** A skin's animation is the creator's file and a
-    /// copy has to look like the original, so the app does not veto what it finds: whatever the skin
-    /// carries — a Ninja idle, a walk, a dance — goes on the rig whole, with its feet planted and its
-    /// keys eased (the renderer's `carried` mode). What the clip IS is still measured and written
-    /// down (`AnimationClip.stance`), because "that skin brought a dance" has to stay readable in
-    /// `probe.log` — but it is a diagnosis now, not a gate. Build 59 refused the Ninja idle, and the
-    /// figure stood turned to stone: keeping the character on its stand is `grounded`'s job, not a
-    /// veto's.
-    ///
-    /// `carried` marks the skin paths (a copy, a wear, the saved profile replayed on launch). A finger
-    /// on the Animations shelf passes `picked: true` and is the same as it ever was.
+    /// **A clip nobody picked is KEPT, not played.** The editor stands in the idle this build ships —
+    /// one pose and a breath — exactly like the original, where a skin's animation belongs to the skin
+    /// and the editor shows the stance. Copying a Ninja used to put its locomotion clip on the stand
+    /// (build 61: «всё кроме idle, танцует или бежит»), and even the refused ones left the figure
+    /// looking like something it was not. So a carried clip is read once for the diagnosis, written
+    /// down, stored on the profile, and listed on the Animations shelf; a tap on that row (`picked`)
+    /// is the only thing that ever puts it on the rig.
     func play(animation id: Int64, named name: String?, picked: Bool = false, carried: Bool = false) async {
         guard let clip = await AnimationLibrary.shared.clip(id: id) else {
+            if !picked {
+                // still kept: an asset the service could not read today may read tomorrow, and the
+                // owner's rule is that a skin's clip is not thrown away, only not played.
+                keep(id: id, named: name,
+                     why: "anim: carried " + quoted(name ?? String(id)) + " — could not be read → kept on profile, editor stands default idle")
+                return
+            }
             note("That animation couldn't be read, so the avatar keeps the one it has.")
-            if !picked { standDefault("anim: skin clip \(id) — could not be read → default idle") }
+            standDefault("anim: skin clip \(id) — could not be read → default idle")
             return
         }
         if !picked {
             let read = clip.stance
+            // The clip's own name first: "Locomotion_Ninja_Idle_v2" is what the shelf should list and
+            // what makes the probe line readable — the slot's name ("Animations", "Idle") is only a
+            // fallback for an asset the service read without one.
             let shown = clip.name ?? name ?? "?"
-            let slot = carried ? "Animations" : "saved"
             // Built from locals on purpose: a probe line with nested quotes in one interpolation is
             // where this file's compile errors have always hidden.
-            let head = "anim: carried " + slot + " slot id=" + String(id) + " (" + (name ?? "?") + ")"
-            // A clip a skin carries is only ever shown if it IS a stance. The device log of build 63
-            // named the culprit outright: the copied look's Animations slot held
-            // `Locomotion_Rthro_Run`, and the figure ran on the stand. An idle-looking name is not
-            // enough — the clip's own motion decides — and a refused clip leaves the build's Rthro
-            // idle standing. A clip a person tapped (picked) still plays as authored.
-            if !read.isIdle {
-                standDefault(head + " → refused (" + read.kindText + ": " + read.detail + "), default idle")
-                return
-            }
-            Probe.say(head + " → played as authored (" + shown + " — " + read.kindText + ": " + read.detail + ")")
+            let head = "anim: carried " + quoted(shown) + " — " + read.kindText
+            let why = head + " (" + read.detail + ") → kept on profile, editor stands default idle"
+            keep(id: id, named: shown, why: why)
+            return
         }
-        adopt(clip, id: id, named: name ?? clip.name, picked: picked, carried: carried)
+        adopt(clip, id: id, named: name ?? clip.name, picked: true, carried: carried)
     }
 
     /// Back to the stance this build ships with — the way out of any pick, and what the Animations
-    /// shelf's "Rthro idle" row sets.
+    /// shelf's "Rthro idle" row sets. A clip the skin carried stays on the profile (the shelf keeps
+    /// listing it); only the pick is taken off, so the figure stands again.
     func restoreIdle() {
-        standDefault("anim: back to the build's own Rthro idle")
+        let changed = profile.animationPicked || AvatarScene.clip != nil
+        AvatarScene.setClip(nil)
+        profile.animationPicked = false
+        if changed { modelVersion += 1 }
+        let kept = profile.animation.map { " — the skin's clip stays on the profile (" + String($0) + ")" } ?? ""
+        Probe.say("anim: back to the build's own Rthro idle" + kept)
     }
+
+    /// Keep a skin's clip on the profile without putting it on the rig.
+    ///
+    /// This is the whole of the owner's rule for the editor: the id and the slot's name are stored
+    /// (so the shelf lists it, a relaunch remembers it, and one tap plays it) while the character
+    /// stands in the idle this build ships. Nothing is drawn from a clip here — `AvatarScene` is
+    /// cleared, which is what `dress()` reads as "stance amplitude, one pose and a breath".
+    private func keep(id: Int64, named name: String?, why: String) {
+        AvatarScene.setClip(nil)
+        profile.animation = id
+        profile.animationName = name
+        profile.animationPicked = false
+        modelVersion += 1
+        Probe.say(why)
+    }
+
+    /// A quoted name for a probe line, because the line the owner reads names the clip exactly.
+    private func quoted(_ s: String) -> String { "\"" + s + "\"" }
 
     /// Stand in the idle this build ships with: no clip on the rig, nothing on the profile to replay.
     /// The renderer treats that as a stance — 0.35–0.65 of the clip per bone, feet planted — so the
@@ -465,20 +492,21 @@ final class Store: ObservableObject {
         if let why { Probe.say(why) }
     }
 
-    /// The animation a look brought with it, played if it is not already on the rig.
+    /// The animation a look brought with it — KEPT on the profile, never put on the rig by itself.
     ///
     /// **The slot that comes first is `Animations`, not `Idle`.** Roblox keeps a skin's animation in
     /// its own slot (asset type 24, `animations` in the avatar answer) and the locomotion set
     /// (types 48–55: Climb…Walk) is a different thing — a pack. Build 59 read `Idle` first and
     /// classified it, so a Ninja crouch that swings its hips was "not an idle" and the skin's own
-    /// animation never reached the stand. Order: the Animations slot, then the pack's locomotion
-    /// slots, `Idle` before the rest, so a look that carries a pack still stands in the pack's idle.
+    /// animation never reached the stand; build 61 played every carried clip as authored and the
+    /// figure "танцует или бежит". The rule now is the original's: the skin's clip is remembered and
+    /// listed, the editor stands in the build's own idle, and only a tap plays it.
     ///
-    /// Only a hand pick outranks it: copying skin A and then skin B has to play B's animation, which
-    /// is exactly what the old `profile.animation == nil` gate refused to do. Re-installing the same
-    /// outfit (a hat on top, a sheet re-opened) compares ids first, so the clip is never restarted.
-    /// A look that carries nothing at all leaves the build's own Rthro idle on the stand rather than
-    /// the previous skin's animation — the owner's rule for an empty Animations slot.
+    /// Only a hand pick outranks it: after tapping a clip on the shelf a new copy must not take it
+    /// away. Re-installing the same outfit (a hat on top, a sheet re-opened) compares ids first, so
+    /// the clip is never re-read. A look that carries nothing at all leaves the build's own Rthro
+    /// idle on the stand rather than the previous skin's animation — the owner's rule for an empty
+    /// Animations slot.
     private func adoptCarriedStance(_ slots: [String: Int64]) {
         guard !profile.animationPicked else { return }
         let order = ["Animations", "Idle", "Walk", "Run", "Jump", "Fall", "Swim", "Climb", "Death"]
@@ -504,7 +532,7 @@ final class Store: ObservableObject {
 
     /// A skin that came with an animation brings it along: the service reports the animation asset id
     /// with the look, and this is what makes "copy this avatar" copy its animation as well as its
-    /// clothes. `carried` tells the renderer to play it as authored with its feet on the floor.
+    /// clothes. Only a person's tap gets here (`picked: true`) — a carried clip is kept by `keep`.
     private func adopt(_ clip: AnimationClip, id: Int64?, named name: String?, picked: Bool, carried: Bool = false) {
         AvatarScene.setClip(clip, picked: picked, carried: carried)
         profile.animation = id ?? clip.assetId

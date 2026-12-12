@@ -55,13 +55,15 @@ public struct Profile: Codable, Hashable, Sendable {
     public var chats: [String: [ChatLine]] = [:]    // by friend id
     public var definition: String?
     public var drawn: String?
-    /// The animation the character plays: the asset id the service read out of the avatar's own
-    /// package (or the one chosen in the Animations shelf), and the name to show for it.
+    /// The clip kept for this profile: the asset id the service read out of a skin the owner copied
+    /// (or the one he chose in the Animations shelf) and the name to show for it. A clip that came
+    /// with a skin lives here WITHOUT being played — the editor stands in the build's own idle, and
+    /// `animationPicked` is the flag that says whether it is really on the rig.
     public var animation: Int64?
     public var animationName: String?
-    /// True when a person tapped a clip on the Animations shelf. A stance that arrived with a skin
-    /// leaves it false, so the next skin copied can bring its own idle; a hand pick survives copies
-    /// until the person picks another or goes back to Rthro.
+    /// True when a person tapped a clip on the Animations shelf, which is the only way a clip reaches
+    /// the rig. A clip that arrived with a skin leaves it false: it is kept and listed, the editor
+    /// stands, and it survives copies until the person picks something (or picks Rthro idle back).
     public var animationPicked = false
     public var idCounter = 0
     public var picturesAt: Double?
