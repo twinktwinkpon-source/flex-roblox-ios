@@ -53,10 +53,13 @@ jobs:
           # on the step does NOT reach anything running inside the simulator.
           TEST_RUNNER_BLOX_ME: ${{ steps.who.outputs.name }}
           # The skin the app copies at launch (-uitest-copy) and the animation that copy is made to
-          # carry (-uitest-carried): 111812118196729 is the emote the owner saw on the stand
-          # ("Slowed Balenci", clip name BFY_ReverseStare_v4, a 23 s dance). Stickmasterluke's own
-          # idle is Locomotion_Stylish_Idle, so the copy brings a real stance.
-          TEST_RUNNER_BLOX_CARRY: '111812118196729'
+          # carry (-uitest-carried). 658832408 is the NINJA idle (Locomotion_Ninja_Idle_v2): the owner
+          # copied a Ninja-animated skin and the figure has to play that animation the way the original
+          # does — build 59 refused it as "not an idle" and the figure stood turned to stone. It used to
+          # be 111812118196729 (the 23 s emote) because the app was meant to refuse it; that gate is
+          # gone. Stickmasterluke's own idle is Locomotion_Stylish_Idle, so the copy then brings a
+          # second, different carried animation through the same path.
+          TEST_RUNNER_BLOX_CARRY: '658832408'
           TEST_RUNNER_BLOX_COPY: 'Stickmasterluke'
         run: |
           set -o pipefail

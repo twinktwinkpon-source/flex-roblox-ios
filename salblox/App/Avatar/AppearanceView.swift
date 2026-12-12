@@ -1134,7 +1134,10 @@ struct AppearanceView: View {
                 // shelf printed: a copied skin's own idle is a real KeyframeSequence with its own bones
                 // and length, and this is the line that says it arrived and loops.
                 if let clip = AvatarScene.clip {
-                    Text("\(clip.bones.count) bones · \(Int(clip.duration.rounded())) s · \(clip.loop ? "loops" : "one shot")")
+                    // The name comes first, the way the original names the clip it is playing: it is
+                    // what tells "Locomotion_Ninja_Idle_v2" from a random emote at a glance — and what
+                    // the shots lane reads back from this line.
+                    Text("\(clip.name ?? "clip") · \(clip.bones.count) bones · \(Int(clip.duration.rounded())) s · \(clip.loop ? "loops" : "one shot")")
                         .font(.builder(11.5)).foregroundStyle(Color.faint).lineLimit(1)
                 }
             }

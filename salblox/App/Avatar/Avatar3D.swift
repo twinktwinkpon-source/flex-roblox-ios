@@ -702,8 +702,15 @@ struct BoneTrack {
         delta.x *= weight
         delta.z *= weight
         // A grounded figure does not levitate: the clip's own up/down is what made the copied Ninja
-        // idle hop off its shadow. Roblox grounds the humanoid; so does this.
+        // idle hop off its shadow. Roblox grounds the humanoid; so does this. The root's sideways
+        // travel is held back as well when the clip is shown whole (a carried walk would otherwise
+        // walk the character off the stand): limbs keep their authored translation, the body stays
+        // over the shadow.
         if grounded { delta.y = 0 }
+        if grounded, name == "HumanoidRootPart" {
+            delta.x *= 0.35
+            delta.z *= 0.35
+        }
         let change = simd_mul(baseTurn.inverse, turn)
         let turned = weight >= 0.999 ? change
             : simd_slerp(simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), change, weight)
@@ -800,13 +807,20 @@ enum AvatarScene {
     /// False for a stance that came with a skin, true for a clip a person tapped on the shelf. A
     /// stance has to stand on the floor; a chosen animation is allowed to leave it (a dance jumps).
     private static var picked = false
+    /// True for the animation a skin carried (a copy, a wear, the saved profile). It is played as
+    /// authored — full amplitude, the pose the creator made — and still grounded: the clip's own
+    /// vertical translation is dropped and its keys eased, so a Ninja crouch breathes on the stand
+    /// instead of hopping off it.
+    private static var carried = false
 
-    static func setClip(_ clip: AnimationClip?, picked: Bool = false) {
+    static func setClip(_ clip: AnimationClip?, picked: Bool = false, carried: Bool = false) {
         chosen = clip
         self.picked = clip != nil && picked
+        self.carried = clip != nil && carried && !picked
     }
     static var clip: AnimationClip? { chosen }
     static var clipIsPicked: Bool { picked }
+    static var clipIsCarried: Bool { carried }
 
     /// The head colour from the look's own definition. A model whose head never came back gets a
     /// stand-in block (`build`), and a grey cube on a dark-skinned avatar is not a fix — it is a
@@ -1014,16 +1028,18 @@ enum AvatarScene {
 
         if let rig = file, let binding = RigBinder.bind(model.parts, rig: rig.rig), !tracks.isEmpty {
             // A clip a person tapped may jump, step and spin — it is the animation they asked to see.
-            // EVERYTHING else on this stand is a stance: the build's own idle, and the idle a copied
-            // skin carried. A stance stands on the floor (vertical translation dropped, keys eased —
-            // the "he jumps like a ninja" report) and shows 0.35–0.65 of the clip per bone, which is
-            // the breath the owner can see. Read from what is actually bound, not from "a clip came
-            // in": a picked clip that could not pose this rig falls back to the stance below and must
-            // not be rendered at a dance's amplitude.
+            // A clip a SKIN carried is played as authored too (the copy has to look like the
+            // original: a Ninja idle in a damped 35 % is a statue), but it keeps its feet on the
+            // floor — vertical translation dropped, keys eased. Only what is left is a stance: the
+            // idle this build ships, shown at 0.35–0.65 per bone so the figure breathes instead of
+            // posing. Read from what is actually bound, not from "a clip came in": a picked clip that
+            // could not pose this rig falls back to the stance below and must not be rendered at a
+            // dance's amplitude.
             let picked = chosenClip && AvatarScene.clipIsPicked
-            let stanceClip = !picked
+            let carried = chosenClip && AvatarScene.clipIsCarried && !picked
+            let stanceClip = !picked && !carried
             let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks,
-                              stance: stanceClip, grounded: stanceClip, into: stage)
+                              stance: stanceClip, grounded: stanceClip || carried, into: stage)
             stage.duration = seconds
             let figure = max(model.hi.y - model.lo.y, 0.001)
             // The tear check runs on a STANCE only. A stance is what the editor shows and what the
@@ -1033,7 +1049,7 @@ enum AvatarScene {
             // that is perfectly correct. The drift check still runs for both.
             let torn = stanceClip ? tear(stage, figure: figure) : 0
             if !stanceClip {
-                Probe.say("rig: tear not measured — a picked animation bends its joints on purpose," +
+                Probe.say("rig: tear not measured — a played animation bends its joints on purpose," +
                           " so only the t=0 drift applies")
             }
             // Two measured numbers decide what the owner sees: the parts at t=0 (drift) and the parts
@@ -1049,9 +1065,11 @@ enum AvatarScene {
             } else {
                 stage.rigged = true
                 stage.clipName = label
+                let motion = stanceClip ? "stance amplitude, feet planted (no vertical translation)"
+                    : (carried ? "authored amplitude, feet planted (no vertical translation)"
+                               : "authored amplitude, as authored")
                 Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
-                          " \(seconds)s, \(stanceClip ? "stance" : "played") amplitude," +
-                          " \(stanceClip ? "feet planted (no vertical translation)" : "as authored")")
+                          " \(seconds)s, \(motion)")
             }
         } else {
             staticFigure(stage, model: model, binding: nil)
