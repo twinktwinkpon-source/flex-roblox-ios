@@ -1174,11 +1174,17 @@ enum AvatarScene {
 
         // The idle layer: the same breath and weight shift the render tick applies, sampled on the
         // node tree the figure is actually drawn from.
+        //
+        // The sweep is 24 CLOCK SECONDS, not 2π of the clock: the breath runs at 1.6 rad/s and the sway
+        // at 0.55 rad/s, so a sweep of one 2π cycle finished the breath and only 0.34 of the sway — it
+        // reported 4.47 % for a stance whose head really travels 7 % on the screen, which is how a
+        // build that was already visible went out with a number that said it was not.
         let keepScale = stage.turntable.simdScale, keepPos = stage.turntable.simdPosition
         let keepRoll = stage.turntable.eulerAngles.z
         var iLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), iHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-        for i in 0...24 {
-            let clock = Float(i) / 24 * 2 * Float.pi
+        let sweep: Float = 24
+        for i in 0...96 {
+            let clock = Float(i) / 96 * sweep
             Idle.pose(stage, clock: clock)
             let w = head.simdWorldPosition
             iLo = simd_min(iLo, w)
@@ -1188,15 +1194,19 @@ enum AvatarScene {
         stage.turntable.simdPosition = keepPos
         stage.turntable.eulerAngles.z = keepRoll
         let idleHead = pct(iLo, iHi)
+        let idleSpread = iHi - iLo
 
         Probe.say("stance: clip — head x \(String(format: "%.3f", travel.x)) z \(String(format: "%.3f", travel.z))" +
                   " y \(String(format: "%.3f", travel.y)) over \(String(format: "%.1f", stage.duration)) s" +
                   " = \(String(format: "%.2f", clipHead)) % of a \(String(format: "%.1f", height))-unit figure," +
                   " lean \(String(format: "%.2f", lean))°")
         Probe.say("stance: idle — head moves \(String(format: "%.2f", idleHead)) % of the height" +
-                  " (breath ±\(String(format: "%.1f", Idle.breath * 100)) %, a lean of ±" +
+                  " (x \(String(format: "%.2f", idleSpread.x / height * 100))," +
+                  " y \(String(format: "%.2f", idleSpread.y / height * 100))," +
+                  " z \(String(format: "%.2f", idleSpread.z / height * 100));" +
+                  " breath ±\(String(format: "%.1f", Idle.breath * 100)) %, a lean of ±" +
                   "\(String(format: "%.1f", Idle.swayDeg))° at the soles, weight shift ±" +
-                  "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width) → " +
+                  "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width, over 24 s of clock) → " +
                   (max(clipHead, idleHead) >= 0.5 ? "VISIBLE" : "BLIND (under 0.5 %)"))
     }
 
@@ -1492,10 +1502,12 @@ enum Idle {
     /// ± share of the figure's height, as a uniform scale about its centre: the breath.
     static let breath: Float = 0.038
     /// A body's sway: a lean of this many degrees about the soles, slow (one full shift every ~11 s)
-    /// so it reads as standing, not swaying.
-    static let swayDeg: Float = 2.6
+    /// so it reads as standing, not swaying. 3.2° is what puts the head at 6–7 % of the height — the
+    /// number the owner asked for — because the Head node sits at 0.58 of the figure's height and the
+    /// travel is 2 · 0.58 · sin(3.2°) = 6.5 %.
+    static let swayDeg: Float = 3.2
     /// The weight shift that goes with it: this share of the figure's width, side to side.
-    static let swayOfWidth: Float = 0.032
+    static let swayOfWidth: Float = 0.03
     static let breathRate: Float = 1.6
     static let swayRate: Float = 0.55
 

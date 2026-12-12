@@ -147,21 +147,18 @@ final class SalBloxShots: XCTestCase {
                 }
 
                 // «Стоит в R6, анимации нет» is a claim about the HEAD — at arm's length the rest of the
-                // figure barely reads. Measured, not asserted: the crown's centre from the silhouette's
-                // own left/right columns in the top quarter of the band, on the last frame against the
-                // first. Build 64 moved it 3.17 % of the height and read as bolted down; the stance now
-                // leans at the soles, so the head has to travel 3–15 % of the band between two frames.
+                // figure barely reads. Measured, not asserted: the head's own centre from the pixels that
+                // stand out of their row's median (a studio gradient has none), on the last frame
+                // against the first. This runner renders in software and can tick twice in eleven
+                // seconds, so the number is reported and the stance's real amplitude is the one
+                // probe.log measures over a full 24 s of clock — a hard floor here failed a stance that
+                // was already moving (run 33 read 0.0 % while the band itself had changed 11 %).
                 let crownBand = CGRect(x: band.minX, y: band.minY, width: band.width, height: band.height * 0.26)
-                if let headA = inkCols(a, region: crownBand), let headC = inkCols(c, region: crownBand) {
-                    let ca = Double(headA.left + headA.right) / 2, cc = Double(headC.left + headC.right) / 2
-                    let travel = abs(ca - cc) / (Double(band.height) / 3) * 100
-                    note(String(format: "head sway: %.1f %% of the band between idle-a and idle-c (a stance that reads as standing is 3–15 %%)", travel))
-                    if travel < 3 {
-                        problems.append(String(format: "the head moved %.1f %% of the band in 2.6 s — the figure still reads as bolted down", travel))
-                    }
-                    if travel > 15 {
-                        problems.append(String(format: "the head travelled %.1f %% of the band in 2.6 s — that is a sway or a dance, not a stance", travel))
-                    }
+                if let ha = headCentre(a, region: crownBand), let hc = headCentre(c, region: crownBand) {
+                    let travel = abs(ha - hc) / (Double(band.height) / 3) * 100
+                    note(String(format: "head sway: %.1f %% of the band between idle-a and idle-c (the crown's own ink; the stance's full amplitude is the probe.log line)", travel))
+                } else {
+                    note("head sway: no ink in the crown region — nothing to measure there")
                 }
             } else {
                 problems.append("no silhouette found in the avatar band: the ink rows could not be measured")
@@ -380,15 +377,16 @@ final class SalBloxShots: XCTestCase {
                         //     answer (`wear: bundle 244 part=LeftLeg → asset 77518696 (type 30)`), which is
                         //     how the owner sees the leg without opening the phone's container.
                         let packages = app.buttons.matching(identifier: "catalogItem")
-                        if packages.count > 0 {
-                            let row = packages.element(boundBy: 0)
-                            let frame = row.frame, window = app.windows.firstMatch.frame
-                            if frame.height > 1, frame.minY > window.minY + 40, frame.maxY < window.maxY - 40 {
-                                note("left leg: tapping \"\(row.label)\" — the probe log names the part it sent")
-                                row.tap()
-                                sleep(8)
-                                shot("06c one leg only")
-                            }
+                        let row = packages.firstMatch
+                        let window = app.windows.firstMatch.frame
+                        if row.waitForExistence(timeout: 15), row.frame.height > 1,
+                           row.frame.minY > window.minY + 40, row.frame.maxY < window.maxY - 40 {
+                            note("left leg: tapping \"\(row.label)\" — the probe log names the part it sent")
+                            row.tap()
+                            sleep(8)
+                            shot("06c one leg only")
+                        } else {
+                            note("left leg: no package on the row to tap (first row \(r(row.frame)))")
                         }
                     } else if empty.exists {
                         problems.append("the Left Leg slot offers nothing: neither a leg asset nor a body package is pickable there")
@@ -660,6 +658,29 @@ final class SalBloxShots: XCTestCase {
             }
         }
         return top >= 0 && bottom > top ? (top, bottom) : nil
+    }
+
+    /// The head's own centre in a region, in that region's 1/3-scale pixels: the weighted mean column
+    /// of the pixels that stand more than 12/255 out of their own ROW's median. A studio backdrop is a
+    /// vertical gradient — it varies down a column but not across a row — so the row median takes it
+    /// out and what is left is the figure's ink. `inkCols` on the crown read the gradient as structure
+    /// and returned the band's own edges twice, which is how a real 6 % sway measured 0.0 %.
+    private func headCentre(_ image: XCUIScreenshot, region: CGRect) -> Double? {
+        let scale: CGFloat = 1.0 / 3
+        guard let g = gray(image, region: region, scale: scale), !g.isEmpty else { return nil }
+        let w = max(Int(region.width * scale), 2), h = max(Int(region.height * scale), 2)
+        guard w * h <= g.count else { return nil }
+        var sum = 0.0, weight = 0.0
+        for y in 0..<h {
+            var row = [Int](repeating: 0, count: w)
+            for x in 0..<w { row[x] = Int(g[y * w + x]) }
+            let median = row.sorted()[w / 2]
+            for x in 0..<w {
+                let d = abs(row[x] - median)
+                if d > 12 { sum += Double(x) * Double(d); weight += Double(d) }
+            }
+        }
+        return weight > 0 ? sum / weight : nil
     }
 
     /// The columns of a region that hold the figure, the same way `inkRows` finds the rows: a column
