@@ -1649,17 +1649,17 @@ struct Avatar3DView: UIViewRepresentable {
             view.scene = stage.scene
             view.pointOfView = stage.eye
             // assigning a scene is the one moment the clock can stop on its own; start it again.
-            view.isPlaying = true
-            view.rendersContinuously = true
-            Probe.say("idle: outfit swapped into a live stage (v\(version)), playing=\(view.isPlaying)")
+            view.isPlaying = animate
+            view.rendersContinuously = animate
+            Probe.say("idle: outfit swapped into a live stage (v\(version)), playing=\(view.isPlaying), animate=\(animate)")
             return
         }
         let made = AvatarScene.make()
         made?.zoom = context.coordinator.zoom
         view.scene = made?.scene
         view.pointOfView = made?.eye
-        view.isPlaying = true
-        view.rendersContinuously = true
+        view.isPlaying = animate
+        view.rendersContinuously = animate
         context.coordinator.stage = made
         made?.turntable.eulerAngles.y = context.coordinator.angle
         Probe.say("idle: stage built (v\(version)) scene=\(made != nil) playing=\(view.isPlaying)")

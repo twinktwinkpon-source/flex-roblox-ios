@@ -432,8 +432,16 @@ final class Store: ObservableObject {
             // Built from locals on purpose: a probe line with nested quotes in one interpolation is
             // where this file's compile errors have always hidden.
             let head = "anim: carried " + slot + " slot id=" + String(id) + " (" + (name ?? "?") + ")"
-            let tail = " → played as authored (" + shown + " — " + read.kindText + ": " + read.detail + ")"
-            Probe.say(head + tail)
+            // A clip a skin carries is only ever shown if it IS a stance. The device log of build 63
+            // named the culprit outright: the copied look's Animations slot held
+            // `Locomotion_Rthro_Run`, and the figure ran on the stand. An idle-looking name is not
+            // enough — the clip's own motion decides — and a refused clip leaves the build's Rthro
+            // idle standing. A clip a person tapped (picked) still plays as authored.
+            if !read.isIdle {
+                standDefault(head + " → refused (" + read.kindText + ": " + read.detail + "), default idle")
+                return
+            }
+            Probe.say(head + " → played as authored (" + shown + " — " + read.kindText + ": " + read.detail + ")")
         }
         adopt(clip, id: id, named: name ?? clip.name, picked: picked, carried: carried)
     }
