@@ -32,6 +32,83 @@ public struct AnimationClip: Codable, Sendable, Equatable {
     public var boneNames: Set<String> { Set(bones.map(\.name)) }
 }
 
+/// What a clip is for — the one decision that keeps a copied skin's animation from walking the
+/// character around the editor.
+///
+/// A skin's look carries its animation slots (Idle, Walk, Run …), and the app adopts the idle it
+/// found so a copy keeps the stance the original had. But what lands in the Idle slot is not always
+/// an idle: packages are files made by people, and one real copy brought `BFY_ReverseStare_v4` — a
+/// 23-second emote — in that slot, which the figure then played at full amplitude in the editor
+/// ("дёргается как еблан, идёт как будто"). So the clip is read before it is adopted, and only a
+/// stance is allowed onto the stand; anything else leaves the build's own Rthro idle.
+public struct StanceReading: Sendable, Equatable {
+    public let isIdle: Bool
+    /// The measured reason, written into `probe.log` beside the verdict: `named "… — walk"`,
+    /// `LowerTorso swings 180°`, `root lifts 0.42 studs`.
+    public let detail: String
+    public init(isIdle: Bool, detail: String) { self.isIdle = isIdle; self.detail = detail }
+    public var kindText: String { isIdle ? "idle" : "walk/dance" }
+}
+
+public extension AnimationClip {
+    /// A clip whose NAME says it moves the character is never a stance — the name is the creator's
+    /// own word for it, and `ReverseStare` is what the owner saw on the stand.
+    static let motionWords = ["walk", "run", "jog", "sprint", "dance", "emote", "jump", "fall",
+                              "swim", "climb", "death", "reverse", "stare", "spin", "flip",
+                              "crouch", "taunt", "cheer", "wave", "salute", "laugh", "cry", "sit"]
+    /// …and a clip named for standing is one, when its motion agrees.
+    static let stanceWords = ["idle", "stance", "stand", "breath"]
+    /// Measured on real clips: a stance swings its widest bone 7.5–24° (Rthro idle 7.5, Stylish idle
+    /// 19.9, a UGC idle pose 24.0), while walk/run/jump/emote clips swing 97–180°. 45° sits in the
+    /// middle of that gap with room on both sides — a stance cannot dance, a walk cannot hide.
+    static let swingLimit: Float = 45
+    /// Root translation, in studs, for the clips that do carry a `HumanoidRootPart` track (most
+    /// locomotion clips keep it at zero and move the legs instead, which is what `swingLimit` is for).
+    static let liftLimit: Float = 0.12
+    static let travelLimit: Float = 0.5
+
+    /// Is this clip a stance the character can stand in, or a locomotion/dance?
+    var stance: StanceReading {
+        let label = (name ?? "").lowercased()
+        if let word = Self.motionWords.first(where: { label.contains($0) }) {
+            return StanceReading(isIdle: false, detail: "named \"\(name ?? "?")\" — \(word)")
+        }
+        var swing: Float = 0
+        var swung = ""
+        for bone in bones where bone.keys.count > 1 {
+            guard let first = bone.keys.first, first.count >= 8 else { continue }
+            for key in bone.keys where key.count >= 8 {
+                let dot = abs(first[4] * key[4] + first[5] * key[5] + first[6] * key[6] + first[7] * key[7])
+                let angle = Float(2 * acos(Double(min(max(dot, 0), 1))) * 180 / .pi)
+                if angle > swing { swing = angle; swung = bone.name }
+            }
+        }
+        if swing > Self.swingLimit {
+            return StanceReading(isIdle: false, detail: swung + String(format: " swings %.0f°", swing))
+        }
+        if let root = bones.first(where: { ["humanoidrootpart", "root", "rootpart"].contains($0.name.lowercased()) }),
+           root.keys.count > 1 {
+            let place = root.keys.filter { $0.count >= 4 }
+            func span(_ axis: Int) -> Float {
+                guard let lo = place.map({ $0[axis] }).min(), let hi = place.map({ $0[axis] }).max()
+                else { return 0 }
+                return hi - lo
+            }
+            let lift = span(2), travel = max(span(1), span(3))
+            if lift > Self.liftLimit {
+                return StanceReading(isIdle: false, detail: String(format: "root lifts %.2f studs", lift))
+            }
+            if travel > Self.travelLimit {
+                return StanceReading(isIdle: false, detail: String(format: "root travels %.2f studs", travel))
+            }
+        }
+        if Self.stanceWords.contains(where: { label.contains($0) }) {
+            return StanceReading(isIdle: true, detail: "named \"\(name ?? "?")\"")
+        }
+        return StanceReading(isIdle: true, detail: String(format: "quiet — the widest bone swings %.0f°", swing))
+    }
+}
+
 extension Parse {
     public static func look(_ data: Data) -> Look? {
         guard let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

@@ -78,13 +78,24 @@ final class Store: ObservableObject {
         }
         #endif
         avatar = UIImage(contentsOfFile: Self.avatarFile.path)
-        if ModelFiles.exists {
-            Task {
-                if await AvatarScene.prepare() { modelVersion = 1 }
-                if let saved = profile.animation {
-                    // the clip the character was playing last time: on the rig before the first frame
-                    await play(animation: saved, named: profile.animationName, picked: profile.animationPicked)
-                }
+        #if DEBUG
+        // The shots lane starts from the state a real phone was left in: a profile whose last
+        // animation was adopted from a copied skin. `-uitest-carried <asset id>` seeds exactly that,
+        // so the lane can prove the launch path refuses a clip that is not a stance instead of
+        // dancing through the idle frames.
+        if let carried = Self.seededCarried, profile.animation == nil {
+            profile.animation = carried
+            profile.animationName = nil
+            profile.animationPicked = false
+            Probe.say("anim: lane seam — the saved profile carries \(carried) from a skin (-uitest-carried)")
+        }
+        #endif
+        Task {
+            if await AvatarScene.prepare() { modelVersion = 1 }
+            if let saved = profile.animation {
+                // the clip the character was playing last time: on the rig before the first frame,
+                // and through the same stance gate the copy uses — a saved emote must not dance
+                await play(animation: saved, named: profile.animationName, picked: profile.animationPicked)
             }
         }
         needsName = stored == nil || profile.username.isEmpty
@@ -93,12 +104,40 @@ final class Store: ObservableObject {
         if uitest { needsName = false }
         #endif
         Probe.say("init: user=\(profile.username) items=\(profile.items.count) needsName=\(needsName) model=\(ModelFiles.exists)")
+        #if DEBUG
+        let seeded = Self.seededCopy
+        #endif
         if needsName {
             Task { serverName = await Roblox.me()?.name }     // prefilled on the first screen, never applied behind the user's back
         } else if profile.items.isEmpty || profile.username == "Player1" {
-            Task { await self.firstRun() }
+            Task {
+                await self.firstRun()
+                #if DEBUG
+                if let name = seeded { await self.copySeededSkin(name) }
+                #endif
+            }
+        }
+        #if DEBUG
+        if let name = seeded, !(profile.items.isEmpty || profile.username == "Player1") {
+            Task { await self.copySeededSkin(name) }
+        }
+        #endif
+    }
+
+    #if DEBUG
+    /// `-uitest-copy <user>`: the copy the owner makes on the Edit profile screen, made by the app
+    /// because the shots lane has no fingers. It is the same `copyAvatar` — same resolve, same look,
+    /// same install, same carried stance — so the frames after it are frames of a copied skin.
+    private func copySeededSkin(_ name: String) async {
+        guard !drawing else { return }
+        do {
+            try await copyAvatar(from: name)
+            Probe.say("anim: lane seam — copied \(name); the skin's own stance went through the gate")
+        } catch {
+            Probe.say("anim: lane seam — copying \(name) failed: \(error.localizedDescription)")
         }
     }
+    #endif
 
     /// The onboarding name: written to profile.json at once, so a slow avatar can never lose it.
     func setName(_ raw: String) {
@@ -163,6 +202,25 @@ final class Store: ObservableObject {
     private static var seededUser: String? {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-uitest-user"), i + 1 < args.count else { return nil }
+        let name = args[i + 1].trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// `-uitest-carried <asset id>`: the animation a copied skin left on the saved profile. The
+    /// shots lane starts in that state — a real phone was left in it — and the launch path has to
+    /// refuse the clip instead of dancing through the idle frames.
+    private static var seededCarried: Int64? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-uitest-carried"), i + 1 < args.count,
+              let id = Int64(args[i + 1]), id > 0 else { return nil }
+        return id
+    }
+
+    /// `-uitest-copy <user>`: the skin the owner copies on the Edit profile screen. The lane cannot
+    /// press that button, so the app runs the same `copyAvatar` once the first look is installed.
+    private static var seededCopy: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-uitest-copy"), i + 1 < args.count else { return nil }
         let name = args[i + 1].trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? nil : name
     }
@@ -347,10 +405,28 @@ final class Store: ObservableObject {
     /// `picked` records that a person tapped this row on the shelf: the next skin that carries a
     /// stance of its own must not take it away. A stance that arrived with a copied skin keeps it
     /// `false`, which is what lets a second copy bring its own idle instead of the first one staying.
+    ///
+    /// **A clip nobody picked has to be a stance.** This is the one gate for every animation the app
+    /// takes from a skin instead of from a finger: the copy path, a wear that carries one, and the
+    /// saved profile replayed on launch. What arrives in the Idle slot is the creator's file, and one
+    /// real skin carried `BFY_ReverseStare_v4` — a 23 s emote — there, so the figure walked and danced
+    /// on the stand. Anything that is not an idle is refused and the build's own Rthro idle stands in
+    /// its place; the Animations shelf can still put any clip on by hand, which stays `picked: true`
+    /// and is played as authored.
     func play(animation id: Int64, named name: String?, picked: Bool = false) async {
         guard let clip = await AnimationLibrary.shared.clip(id: id) else {
             note("That animation couldn't be read, so the avatar keeps the one it has.")
+            if !picked { standDefault("anim: skin clip \(id) — could not be read → default idle") }
             return
+        }
+        if !picked {
+            let read = clip.stance
+            let shown = clip.name ?? name ?? "?"
+            if !read.isIdle {
+                standDefault("anim: skin clip \"\(shown)\" — \(read.kindText) → skipped, default idle (\(read.detail))")
+                return
+            }
+            Probe.say("anim: skin clip \"\(shown)\" — idle → adopted (\(read.detail))")
         }
         adopt(clip, id: id, named: name ?? clip.name, picked: picked)
     }
@@ -358,12 +434,20 @@ final class Store: ObservableObject {
     /// Back to the stance this build ships with — the way out of any pick, and what the Animations
     /// shelf's "Rthro idle" row sets.
     func restoreIdle() {
+        standDefault("anim: back to the build's own Rthro idle")
+    }
+
+    /// Stand in the idle this build ships with: no clip on the rig, nothing on the profile to replay.
+    /// The renderer treats that as a stance — 0.35–0.65 of the clip per bone, feet planted — so the
+    /// figure is alive and standing instead of a statue or a dance.
+    private func standDefault(_ why: String?) {
+        let changed = profile.animation != nil || AvatarScene.clip != nil || profile.animationPicked
         AvatarScene.setClip(nil)
         profile.animation = nil
         profile.animationName = nil
         profile.animationPicked = false
-        modelVersion += 1
-        Probe.say("anim: back to the build's own Rthro idle")
+        if changed { modelVersion += 1 }
+        if let why { Probe.say(why) }
     }
 
     /// The stance a look brought with it, played if it is not already on the rig.
@@ -371,6 +455,8 @@ final class Store: ObservableObject {
     /// Only a hand pick outranks it: copying skin A and then skin B has to play B's idle, which is
     /// exactly what the old `profile.animation == nil` gate refused to do. Re-installing the same
     /// outfit (a hat on top, a sheet re-opened) compares ids first, so the clip is never restarted.
+    /// The clip itself is classified in `play(animation:named:)`: the Idle slot is where a skin's own
+    /// animation arrives, and an emote that landed there is refused instead of played.
     private func adoptCarriedStance(_ slots: [String: Int64]) {
         guard !profile.animationPicked else { return }
         let order = ["Idle", "Run", "Walk", "Jump", "Fall", "Swim", "Climb", "Death"]

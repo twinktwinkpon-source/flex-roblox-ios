@@ -20,6 +20,18 @@ final class SalBloxShots: XCTestCase {
         } else {
             problems.append("BLOX_ME was empty: the workflow could not read /me, so the app had no account to draw")
         }
+        // The animation a real copied skin left on the saved profile (the owner's own phone was left
+        // in exactly this state: a 23 s emote in the Idle slot). The launch path has to refuse it —
+        // shot 07's playing line is where that is checked.
+        if let carry = ProcessInfo.processInfo.environment["BLOX_CARRY"], !carry.isEmpty {
+            args += ["-uitest-carried", carry]
+        }
+        // …and the copy the owner made: the same `copyAvatar` the Edit profile screen runs, started
+        // by the app at launch because the lane has no fingers. Its skin carries a real idle, so the
+        // frames below are of a copied skin standing on the stand.
+        if let copy = ProcessInfo.processInfo.environment["BLOX_COPY"], !copy.isEmpty {
+            args += ["-uitest-copy", copy]
+        }
         app.launchArguments = args
     }
 
@@ -40,11 +52,22 @@ final class SalBloxShots: XCTestCase {
         //    the renderer never ticked (probe.log carries the "idle: N ticks in …" line either way).
         let mounted = any("avatar3D")
         if mounted.waitForExistence(timeout: 120) {
-            sleep(4)                              // the model's textures settle
+            // The lane launches with the owner's own copy (`-uitest-copy`): the first look installs,
+            // then the copied skin's look arrives with its own stance and the stage re-dresses. Frames
+            // taken inside that photograph a transition, so wait for the look to change and then for
+            // the stage to go still — the frames below are the copied skin STANDING, which is the
+            // thing the owner asked to see.
             let stage = mounted.frame
             note("avatar3D \(r(stage))")
             shot("00 avatar mounted")
             let band = stage.insetBy(dx: 6, dy: 6)
+            let landed = awaitRedress(band)
+            if landed {
+                sleep(6)                          // the new textures settle
+                note("copy: the skin's look landed — the frames below are the copied figure")
+            } else {
+                note("copy: the stage never changed — the copied look may not have arrived (the Animations shelf below is where that is decided)")
+            }
 
             let a = app.screenshot()
             shot("01 idle a")
@@ -60,7 +83,14 @@ final class SalBloxShots: XCTestCase {
             note("idle 1.2s: \(first.changed) of \(first.total) pixels moved")
             note("idle 2.6s: \(long.changed) of \(long.total) pixels moved")
             if long.total > 0 {
-                note(String(format: "idle 2.6s: %.1f%% of the avatar band moved", Double(long.changed) / Double(long.total) * 100))
+                let share = Double(long.changed) / Double(long.total)
+                note(String(format: "idle 2.6s: %.1f%% of the avatar band moved", share * 100))
+                // A stance breathes: a few percent of the band. A walk or a dance moves the whole
+                // silhouette — the clip that made the owner say "идёт как будто" moved the head 62 %
+                // of the figure's height — so this ceiling is what separates standing from dancing.
+                if share > 0.40 {
+                    problems.append(String(format: "the figure moved %.0f%% of the avatar band in 2.6 s — that is a walk or a dance, not a stance", share * 100))
+                }
             }
 
             if first.total == 0 || long.total == 0 {
@@ -329,6 +359,19 @@ final class SalBloxShots: XCTestCase {
                 note("animations: playing line=\(now.exists) packages=\(choices.count)")
                 if !now.exists { problems.append("the Animations shelf shows no playing line") }
                 if choices.count == 0 { problems.append("the Animations shelf listed no animation packages") }
+                if now.exists {
+                    let line = now.label.replacingOccurrences(of: "\n", with: " ")
+                    note("animations: playing \"\(line)\"")
+                    // The owner's skin's own animation was a 23 s emote ("BFY_ReverseStare_v4")
+                    // sitting in the Idle slot. The stance gate must have refused it: what is bound
+                    // has to be an idle, not that clip at full amplitude.
+                    if line.contains("23 s") || line.uppercased().contains("BFY") {
+                        problems.append("the skin's own emote is on the rig (\"\(line)\") — the stance gate let a walk/dance through")
+                    }
+                    if !line.contains("bones ·") {
+                        problems.append("no clip is bound after the copy (\"\(line)\") — the skin's idle did not arrive; probe.log says whether it was read or refused")
+                    }
+                }
 
                 if choices.count > 0 {
                     let before = now.label
@@ -352,6 +395,25 @@ final class SalBloxShots: XCTestCase {
                         if !changed { problems.append("picking an animation package did not change what the character plays") }
                     } else {
                         note("animations: every listed package is already playing")
+                    }
+
+                    // The pick above is a person's tap and is allowed to dance — that path is not
+                    // touched. But the run must not end with the character dancing: the owner's rule
+                    // is that the figure in the editor STANDS, so put the build's own stance back and
+                    // say what the shelf showed afterwards.
+                    let reset = app.buttons["animationReset"]
+                    let screenNow = app.windows.firstMatch.frame
+                    if reset.exists, reset.frame.maxY < screenNow.maxY - 40 {
+                        reset.tap()
+                        sleep(3)
+                        let back = any("animationNow").label.replacingOccurrences(of: "\n", with: " ")
+                        note("animations: back to the stance — \"\(back)\"")
+                        shot("08b back to the stance")
+                        if !back.contains("Rthro idle") {
+                            problems.append("the Rthro idle row did not put the stance back (\"\(back)\")")
+                        }
+                    } else {
+                        problems.append("the Rthro idle row is not reachable on the Animations shelf (y=\(Int(reset.frame.minY)))")
                     }
                 }
             } else {
@@ -384,6 +446,27 @@ final class SalBloxShots: XCTestCase {
             if f.height > 1, f.width > 1 { return f }
         }
         return nil
+    }
+
+    /// Wait for the copied skin's look to reach the stage: the re-dress replaces the figure, which is
+    /// a big frame-to-frame change in the avatar band, while a standing stance is a few percent. The
+    /// caller takes its idle frames after this returns, so they are frames of the copy and not of the
+    /// first look being swapped out underneath them.
+    private func awaitRedress(_ region: CGRect, timeout: Int = 75) -> Bool {
+        var last = app.screenshot()
+        var waited = 0
+        while waited < timeout {
+            sleep(1)
+            let now = app.screenshot()
+            let d = pixelDiff(last, now, region: region)
+            last = now
+            waited += 1
+            if d.total > 0, Double(d.changed) / Double(d.total) > 0.25 {
+                note("copy: the stage changed \(Int(Double(d.changed) / Double(d.total) * 100))% after \(waited) s")
+                return true
+            }
+        }
+        return false
     }
 
     private func shot(_ name: String) {

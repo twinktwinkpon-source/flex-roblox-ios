@@ -1014,12 +1014,16 @@ enum AvatarScene {
 
         if let rig = file, let binding = RigBinder.bind(model.parts, rig: rig.rig), !tracks.isEmpty {
             // A clip a person tapped may jump, step and spin — it is the animation they asked to see.
-            // A stance (the build's own, or one a copied skin brought) stands on the floor: its
-            // vertical translation is dropped and its keys eased, which is the "he jumps like a
-            // ninja" report.
-            let grounded = !AvatarScene.clipIsPicked
+            // EVERYTHING else on this stand is a stance: the build's own idle, and the idle a copied
+            // skin carried. A stance stands on the floor (vertical translation dropped, keys eased —
+            // the "he jumps like a ninja" report) and shows 0.35–0.65 of the clip per bone, which is
+            // the breath the owner can see. Read from what is actually bound, not from "a clip came
+            // in": a picked clip that could not pose this rig falls back to the stance below and must
+            // not be rendered at a dance's amplitude.
+            let picked = chosenClip && AvatarScene.clipIsPicked
+            let stanceClip = !picked
             let nodes = build(binding: binding, rig: rig.rig, model: model, tracks: tracks,
-                              stance: !chosenClip, grounded: grounded, into: stage)
+                              stance: stanceClip, grounded: stanceClip, into: stage)
             stage.duration = seconds
             let figure = max(model.hi.y - model.lo.y, 0.001)
             // The tear check runs on a STANCE only. A stance is what the editor shows and what the
@@ -1027,8 +1031,8 @@ enum AvatarScene {
             // touching. A clip a person picked is a dance — a bent knee opens the gap between the
             // shin and the thigh on purpose, and measuring that as a tear would throw away a rig
             // that is perfectly correct. The drift check still runs for both.
-            let torn = !chosenClip ? tear(stage, figure: figure) : 0
-            if chosenClip {
+            let torn = stanceClip ? tear(stage, figure: figure) : 0
+            if !stanceClip {
                 Probe.say("rig: tear not measured — a picked animation bends its joints on purpose," +
                           " so only the t=0 drift applies")
             }
@@ -1046,8 +1050,8 @@ enum AvatarScene {
                 stage.rigged = true
                 stage.clipName = label
                 Probe.say("rig: figure built — \(nodes) bone nodes, \(stage.tracks.count) animated by \"\(label)\"," +
-                          " \(seconds)s, \(chosenClip ? "played" : "stance") amplitude," +
-                          " \(grounded ? "feet planted (no vertical translation)" : "as authored")")
+                          " \(seconds)s, \(stanceClip ? "stance" : "played") amplitude," +
+                          " \(stanceClip ? "feet planted (no vertical translation)" : "as authored")")
             }
         } else {
             staticFigure(stage, model: model, binding: nil)

@@ -52,6 +52,12 @@ jobs:
           # Xcode strips TEST_RUNNER_ and hands the rest to the test process: a plain variable set
           # on the step does NOT reach anything running inside the simulator.
           TEST_RUNNER_BLOX_ME: ${{ steps.who.outputs.name }}
+          # The skin the app copies at launch (-uitest-copy) and the animation that copy is made to
+          # carry (-uitest-carried): 111812118196729 is the emote the owner saw on the stand
+          # ("Slowed Balenci", clip name BFY_ReverseStare_v4, a 23 s dance). Stickmasterluke's own
+          # idle is Locomotion_Stylish_Idle, so the copy brings a real stance.
+          TEST_RUNNER_BLOX_CARRY: '111812118196729'
+          TEST_RUNNER_BLOX_COPY: 'Stickmasterluke'
         run: |
           set -o pipefail
           xcodebuild test -project SalBlox.xcodeproj -scheme SalBlox \
