@@ -192,32 +192,40 @@ final class SalBloxShots: XCTestCase {
                 // changed between the first and the last frame (the figure is one block; the panels
                 // are separate runs at the edges), then its top 30 % — the head — at full resolution.
                 if let box = figureBox(a, e, band: band) {
+                    let boxH = CGFloat(box.y1 - box.y0 + 1) * 3
                     let headRect = CGRect(x: band.minX + CGFloat(box.x0) * 3,
                                           y: band.minY + CGFloat(box.y0) * 3,
                                           width: CGFloat(box.x1 - box.x0 + 1) * 3,
-                                          height: CGFloat(box.y1 - box.y0 + 1) * 3 * 0.30)
+                                          height: boxH * 0.30)
+                    // The lean is head OVER feet, not the head's absolute column: the turntable
+                    // yaws 1.2°/s and the figure is asymmetric (antlers, wings), so its ink centre
+                    // drifts a few pixels just by turning. Measured relative to the soles — which
+                    // the crown/soles rows above say are planted — a sway stands out.
+                    let footRect = CGRect(x: headRect.minX, y: band.minY + CGFloat(box.y0) * 3 + boxH * 0.85,
+                                          width: headRect.width, height: boxH * 0.15)
                     note("figure box: columns \(box.x0)…\(box.x1) of \(Int(band.width / 3)), rows \(box.y0)…\(box.y1) at 1/3 scale — the run that moved")
                     let samples: [(String, XCUIScreenshot)] = [("a", a), ("b", b), ("c", c), ("d", d), ("e", e)]
-                    var centres: [String] = [], values: [Double] = []
+                    var centres: [String] = [], leans: [Double] = [], feet: [Double] = []
                     for (name, frame) in samples {
-                        if let cx = headCentre(frame, region: headRect, scale: 3) {
-                            centres.append(String(format: "%@ %.1f", name, cx))
-                            values.append(cx)
-                        }
+                        guard let hc = headCentre(frame, region: headRect, scale: 3),
+                              let fc = headCentre(frame, region: footRect, scale: 3) else { continue }
+                        centres.append(String(format: "%@ %+.1f", name, hc - fc))
+                        leans.append(hc - fc)
+                        feet.append(fc)
                     }
-                    if let lo = values.min(), let hi = values.max(), values.count >= 3 {
-                        // Pixels at 3x: 1 % of the band's height is 6 px here, and the stance's own
-                        // lean is ~8.6 px, so 3 % is a floor a frozen figure cannot reach by noise.
+                    if let lo = leans.min(), let hi = leans.max(), leans.count >= 3 {
                         let travel = (hi - lo) / Double(band.height) * 100
+                        let footTravel = (feet.max() ?? 0) - (feet.min() ?? 0)
                         let spanned = pixelDiff(a, e, region: band)
                         let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
-                        note(String(format: "head across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
-                                    values.count, centres.joined(separator: ", "), hi - lo, travel, share))
-                        // A frozen figure keeps its head within a pixel or two of the same place;
-                        // the stance's own 3.8° lean moves it 7–9 px at 3x over half a cycle, and run
-                        // 40 (four frames over a whole 11.4 s cycle, full-res) measured 8.6 px.
-                        if travel < 3 {
-                            problems.append(String(format: "the head barely moves across %.1f s (%.1f px at 3x = %.1f %% of the band, centres %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                        note(String(format: "head over feet across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band, the feet themselves moved %.1f px (planted), %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
+                                    leans.count, centres.joined(separator: ", "), hi - lo, travel, footTravel, share))
+                        // A frozen figure leans by nothing at all: the head keeps its column over the
+                        // soles frame after frame, however the turntable happens to be turned. The
+                        // stance's own 3.8° lean moves the crown ~10 px at 3x over half a cycle
+                        // (measured on run 42's five frames), so 2.5 % is a floor noise cannot reach.
+                        if travel < 2.5 {
+                            problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f px at 3x = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
                         }
                     } else {
                         problems.append("the head could not be found in the figure for enough frames — nothing to measure")
