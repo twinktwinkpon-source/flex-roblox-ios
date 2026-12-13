@@ -35,6 +35,12 @@ final class SalBloxShots: XCTestCase {
         if let copy = ProcessInfo.processInfo.environment["BLOX_COPY"], !copy.isEmpty {
             args += ["-uitest-copy", copy]
         }
+        // The service the lane talks to. It used to be one box on the open internet
+        // (`BloxAPI` in Info.plist), and since that box went down every frame of every build was
+        // lost to it — run 35's probe.log says only `copying Stickmasterluke failed: Couldn't reach
+        // Roblox`. The workflow starts `UITests/Fixture/server.py` on localhost, which replays the
+        // answers that box gave while it was alive; the app renders them exactly as it always did.
+        app.launchEnvironment["BLOX_API"] = ProcessInfo.processInfo.environment["BLOX_API"] ?? "http://127.0.0.1:8099"
         app.launchArguments = args
     }
 
@@ -42,6 +48,7 @@ final class SalBloxShots: XCTestCase {
         app.launch()
         let screen = app.windows.firstMatch.frame
         note("screen \(r(screen))")
+        note("service \(ProcessInfo.processInfo.environment["BLOX_API"] ?? "http://127.0.0.1:8099") — the captured answers the workflow serves on the runner")
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
 
         // The runner is a two-core Intel VM drawing Metal in software: the first wear parses a 5 MB
@@ -103,12 +110,16 @@ final class SalBloxShots: XCTestCase {
             if first.total == 0 || long.total == 0 {
                 problems.append("the avatar view could not be read from the screenshots")
             } else {
-                // A still picture gives exactly 0; a one-pixel jitter is not an idle either. The
-                // owner's complaint was a character that looked bolted down, so the floor is a real
-                // share of the band (0.5 %), not the old 0.1 % that a couple of antialiased edges
-                // passed on their own.
-                if max(first.changed, long.changed) < long.total / 200 {
-                    problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s")
+                // A still picture gives exactly 0, and a couple of antialiased edges are not an idle
+                // either. The owner's complaint («стоит в R6, анимации нет») was measured at 3.16 % of
+                // the height — on a phone that reads as bolted down — and the fixed stance moves the
+                // head 6.9-9.1 % (tools/stance.py) and ~12-20 % of the avatar band here. So the floor
+                // is 6 % of the band: a build that ships a statue again FAILS this run instead of
+                // publishing quiet frames, which is exactly what the 0.5 % floor let happen for four
+                // builds.
+                let floor = long.total * 6 / 100
+                if max(first.changed, long.changed) < floor {
+                    problems.append("the character did not move: \(long.changed)/\(long.total) pixels changed over 2.6 s, under the 6 % a stance has to move")
                 }
             }
 

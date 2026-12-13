@@ -43,7 +43,17 @@ enum Roblox {
 
     // MARK: The avatar service
 
-    static let service = Bundle.main.object(forInfoDictionaryKey: "BloxAPI") as? String ?? ""
+    static let service: String = {
+        // The build bakes the avatar service's address into Info.plist, and that is what the app
+        // ships with. A UI test may point it elsewhere through `BLOX_API` in the launch environment:
+        // the shots lane replays the service's own captured answers on 127.0.0.1, so a dead avatar
+        // box costs the lane nothing (run 35 lost every frame to one).
+        if let asked = ProcessInfo.processInfo.environment["BLOX_API"]?.trimmingCharacters(in: .whitespaces),
+           !asked.isEmpty {
+            return asked.hasSuffix("/") ? String(asked.dropLast()) : asked
+        }
+        return Bundle.main.object(forInfoDictionaryKey: "BloxAPI") as? String ?? ""
+    }()
 
     static func budget() async -> (left: Int?, resetIn: Int)? {
         guard let url = URL(string: service + "/budget"), let (data, reply) = try? await URLSession.shared.data(from: url),

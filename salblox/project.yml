@@ -44,7 +44,12 @@ targets:
   SalBloxUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - path: UITests
+        # `Fixture/` is data for the workflow (the captured avatar service run on the runner), not
+        # for the test bundle: its 4 MB of OBJ/PNG would be copied into the app's test target for
+        # nothing.
+        excludes: ["Fixture", "Fixture/**"]
     dependencies:
       - target: SalBlox
     settings:

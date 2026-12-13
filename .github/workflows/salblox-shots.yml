@@ -37,10 +37,26 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "simulator $UDID"
 
+      - name: Start the captured avatar service
+        run: |
+          # The lane's avatar must not depend on a box being awake: 94.156.114.31:8099 has been dead
+          # since build 73 and run 35 published one shelf PNG and nothing else because of it.
+          # `UITests/Fixture` holds the answers that box gave while it was alive (the account's
+          # wardrobe, Stickmasterluke's look, Korblox worn as ONE leg, the catalog pages, two clips,
+          # and the meshes/textures), and this replays them for the app on localhost.
+          python3 salblox/UITests/Fixture/server.py > fixture.log 2>&1 &
+          for i in $(seq 1 20); do
+            sleep 1
+            if curl -fsS -m 3 http://127.0.0.1:8099/me > /dev/null; then
+              echo "fixture up after ${i}s"; curl -s -m 3 http://127.0.0.1:8099/me; echo; exit 0
+            fi
+          done
+          echo "PROBLEM: the captured service never answered on 127.0.0.1:8099"; cat fixture.log; exit 1
+
       - name: Who the service draws
         id: who
         run: |
-          NAME=$(curl -s -m 20 http://94.156.114.31:8099/me \
+          NAME=$(curl -s -m 20 http://127.0.0.1:8099/me \
             | python3 -c "import json,sys; print(json.load(sys.stdin).get('name',''))" 2>/dev/null || true)
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "service account: '$NAME'"
@@ -79,6 +95,9 @@ jobs:
             -exec cp {} out/ \; 2>/dev/null || true
           python3 tools/shots_manifest.py out || true
           cp salblox/test.log out/ 2>/dev/null || true
+          # Which request the app made of the captured service — a lane that gets no frames has to
+          # say whether the app reached the fixture at all (`STATUS /look 200`, `/file/… 200`).
+          cp fixture.log out/fixture.log 2>/dev/null || true
           UDID="${{ steps.sim.outputs.udid }}"
           xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
           APP=$(xcrun simctl get_app_container "$UDID" xyz.justsal.Blox data 2>/dev/null || true)

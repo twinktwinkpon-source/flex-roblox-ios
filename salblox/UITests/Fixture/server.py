@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""The shots lane's avatar service, replayed from what the real one answered.
+
+The evidence lane used to need one machine — `94.156.114.31:8099` — and when that machine died the
+lane went green with nothing in it: run 35 logged `copying Stickmasterluke failed: Couldn't reach
+Roblox` and published a single shelf PNG. A build's frames must not depend on a box being awake, so
+this serves the answers that box gave, captured on 2026-12-13 while it was still up:
+
+    data/me.json              who the cookie belongs to
+    data/wardrobe.json        the account, its items, and its look (definition + model URLs)
+    data/look-stick.json      `/look?user=Stickmasterluke` — the skin the lane copies
+    data/look-wear-192.json   bundle 192 (Korblox Deathspeaker) worn as Left Leg ONLY — asset 139607673
+    data/look-wear-244.json   bundle 244 (Korblox Mage) worn as Left Leg ONLY — asset 77518696
+    data/search-*.json        the catalog pages the shelves ask for
+    data/anim-*.json          two real clips (Stylish idle 619511648, Ninja idle 658832408)
+    data/files/<hash>/        a.obj, a.mtl and the textures each of those looks points at
+
+Every route answers the same JSON shape the app already parses, and every model URL inside those
+captures points back here (`http://127.0.0.1:8099/file/...`), so the app downloads the mesh the same
+way it does from the real service. What the frames then show is the app's OWN renderer and its own
+stance — the fixture only stands in for the network, never for the drawing.
+
+The lane's file is `tools/shots_fixture.log`-shaped: one line per request, so a build that gets no
+frames says which request the app never made.
+"""
+import http.server
+import json
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(HERE, "data")
+PORT = int(os.environ.get("FIXTURE_PORT", "8099"))
+HOST = os.environ.get("FIXTURE_HOST", "127.0.0.1")
+
+BODY_PACKAGES = "kfHzJwaNYM8s2CWRqYUhRa"      # Slot.bodyPackages / Full Body / Avatars
+BODY_PARTS = "mwkR3QvDBVzYk4o9RAVVa2"         # Torso, arms, legs
+ANIMATIONS = "9fPpW3SJ6UkieQU5jJ4dgP"         # the Animations shelf
+
+# The packages page the part slots ask for. It is the capture of `keyword=Korblox`, which is the page
+# that actually lists the bundles the owner's report is about — Korblox Deathspeaker (192) first,
+# Korblox Mage (244) second, every one of them naming assetType 27/28/29/30/31.
+PACKAGES_PAGE = "search-korblox.json"
+
+TYPES = {".png": "image/png", ".json": "application/json", ".obj": "text/plain", ".mtl": "text/plain"}
+
+
+def read(name):
+    with open(os.path.join(DATA, name), "rb") as f:
+        return f.read()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, kind="application/json", headers=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+        sys.stdout.write("%s %s %s %d\n" % (time.strftime("%H:%M:%S"), self.command,
+                                            self.path[:110], code))
+        sys.stdout.flush()
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self):
+        asked = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(asked.query, keep_blank_values=True)
+        if asked.path == "/budget":
+            # No render is ever done here, so there is no Roblox budget to report.
+            return self.reply(200, {"left": None, "resetIn": 0})
+        if asked.path == "/me":
+            return self.reply(200, read("me.json"))
+        if asked.path == "/me/wardrobe":
+            return self.reply(200, read("wardrobe.json"))
+        if asked.path == "/user":
+            # One stranger is needed: the skin the lane copies. Anything else is that look too, so a
+            # typo in the lane's seed cannot cost it the run — the request line names what was asked.
+            return self.reply(200, read("user-stick.json"))
+        if asked.path == "/search":
+            tax = (q.get("taxonomy") or [""])[0]
+            # A part slot asks for its own part taxonomy AND for the packages page; both are answered
+            # with the packages page, which is the page that holds the bundle the owner's report is
+            # about (Korblox Deathspeaker first, Korblox Mage second, each naming 27/28/29/30/31). A
+            # leg slot therefore offers a package to tap, which is what makes the one-part wear
+            # reachable in the lane at all.
+            page = {BODY_PACKAGES: PACKAGES_PAGE, BODY_PARTS: PACKAGES_PAGE,
+                    ANIMATIONS: "search-anims.json"}.get(tax, "search-front.json")
+            return self.reply(200, read(page))
+        if asked.path == "/anim":
+            aid = (q.get("id") or [""])[0]
+            name = "anim-%s.json" % aid
+            if aid.isdigit() and os.path.isfile(os.path.join(DATA, name)):
+                return self.reply(200, read(name))
+            return self.reply(422, {"error": "the fixture has no clip %r" % aid})
+        if asked.path == "/img":
+            return self.proxy_image((q.get("u") or [""])[0])
+        if asked.path.startswith("/file/"):
+            return self.file(asked.path)
+        return self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        asked = urllib.parse.urlparse(self.path)
+        if asked.path != "/look":
+            return self.reply(404, {"error": "not found"})
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self.reply(422, {"error": "not JSON"})
+        user = str(body.get("user") or "")
+        if user:
+            if user.strip().lower() == "stickmasterluke":
+                return self.reply(200, read("look-stick.json"))
+            return self.reply(200, read("look-me.json"))
+        # A wear: the app sends {"base": …, "wear": [{"id":…, "bundle":true, "part":30}]} when a body
+        # package is picked from a PART slot, and the fixture answers with the render of exactly that —
+        # the leg of the package, on the body the app sent, which is what the server did at capture
+        # time (`wear: bundle 192 part=30 -> asset 139607673`).
+        wear = [w for w in (body.get("wear") or []) if isinstance(w, dict)]
+        for w in wear:
+            name = "look-wear-%s.json" % w.get("id")
+            if os.path.isfile(os.path.join(DATA, name)):
+                return self.reply(200, read(name))
+        return self.reply(200, read("look-me.json"))
+
+    # ----------------------------------------------------------------- helpers
+    def file(self, path):
+        bits = path.strip("/").split("/")
+        if len(bits) != 3 or bits[0] != "file":
+            return self.reply(404, {"error": "not found"})
+        folder, name = bits[1], bits[2]
+        if not (len(folder) == 20 and all(c in "0123456789abcdef" for c in folder)):
+            return self.reply(404, {"error": "not found"})
+        if "/" in name or name.startswith("."):
+            return self.reply(404, {"error": "not found"})
+        full = os.path.join(DATA, "files", folder, name)
+        if not os.path.isfile(full):
+            return self.reply(404, {"error": "not found"})
+        kind = TYPES.get(os.path.splitext(name)[1], "application/octet-stream")
+        return self.reply(200, open(full, "rb").read(), kind)
+
+    def proxy_image(self, raw):
+        """The phone cannot open tr.rbxcdn.com; on the runner this box can, and the capture kept the
+        real links. Only Roblox's own image hosts are fetched, like the real service's /img."""
+        host = (urllib.parse.urlparse(raw).hostname or "").lower()
+        if host not in ("tr.rbxcdn.com", "thumbnails.roblox.com"):
+            return self.reply(403, {"error": "only Roblox pictures"})
+        try:
+            req = urllib.request.Request(raw, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                body, kind = r.read(), r.headers.get("Content-Type", "image/png")
+        except Exception as e:                                    # noqa: BLE001 — one dead tile
+            return self.reply(404, {"error": "picture failed: %r" % (e,)})
+        return self.reply(200, body, kind)
+
+
+if __name__ == "__main__":
+    os.makedirs(DATA, exist_ok=True)
+    server = http.server.ThreadingHTTPServer((HOST, PORT), Handler)
+    sys.stdout.write("fixture on %s:%d, %d captures\n" % (HOST, PORT, len(os.listdir(DATA))))
+    sys.stdout.flush()
+    server.serve_forever()
