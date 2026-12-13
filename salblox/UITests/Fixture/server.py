@@ -12,7 +12,10 @@ this serves the answers that box gave, captured on 2026-12-13 while it was still
     data/look-wear-192.json   bundle 192 (Korblox Deathspeaker) worn as Left Leg ONLY — asset 139607673
     data/look-wear-244.json   bundle 244 (Korblox Mage) worn as Left Leg ONLY — asset 77518696
     data/search-*.json        the catalog pages the shelves ask for
-    data/anim-*.json          two real clips (Stylish idle 619511648, Ninja idle 658832408)
+    data/anim-id-*.json       real clips: the skin's own six (Stylish idle 619511648, jump 619522088,
+                              fall 619527817, run 619528716, walk 619529601, swim 619543721), the
+                              Ninja idle 658832408, and the emotes the Animations page lists
+    data/anim-bundle-*.json   the four animation packages that page lists
     data/files/<hash>/        a.obj, a.mtl and the textures each of those looks points at
 
 Every route answers the same JSON shape the app already parses, and every model URL inside those
@@ -102,11 +105,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ANIMATIONS: "search-anims.json"}.get(tax, "search-front.json")
             return self.reply(200, read(page))
         if asked.path == "/anim":
-            aid = (q.get("id") or [""])[0]
-            name = "anim-%s.json" % aid
-            if aid.isdigit() and os.path.isfile(os.path.join(DATA, name)):
-                return self.reply(200, read(name))
-            return self.reply(422, {"error": "the fixture has no clip %r" % aid})
+            params = urllib.parse.parse_qs(asked.query)
+            aid = (params.get("id") or [""])[0]
+            bid = (params.get("bundle") or [""])[0]
+            # One real clip per id the shelf can ask for: the copied skin's own six slots, the
+            # packages the Animations page lists, and the idle the profile carries. A tap has to
+            # CHANGE the playing line, so an id the fixture does not hold answers 422 and the log
+            # says which one was wanted, instead of a wrong clip standing in for it.
+            for name in (("anim-id-%s.json" % aid) if aid.isdigit() else None,
+                         ("anim-bundle-%s.json" % bid) if bid.isdigit() else None):
+                if name and os.path.isfile(os.path.join(DATA, name)):
+                    return self.reply(200, read(name))
+            return self.reply(422, {"error": "the fixture has no clip for id=%r bundle=%r" % (aid, bid)})
         if asked.path == "/img":
             return self.proxy_image((q.get("u") or [""])[0])
         if asked.path.startswith("/file/"):

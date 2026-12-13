@@ -511,11 +511,17 @@ final class SalBloxShots: XCTestCase {
                         if any("animationNow").label != before { played = true; break }
                     }
                     let applied = any("animationNow").label.replacingOccurrences(of: "\n", with: " ")
-                    let verdict = played ? "plays when picked" : "DID NOT play when picked"
+                    // "the line changed" is not the same claim as "a clip is on the rig": run 36
+                    // reported `plays when picked` while the line said `Rthro idle, The stance this
+                    // build ships with` — the carried clip had been refused, the shelf rewrote its own
+                    // subtitle, and the tap had put nothing on the figure. A picked clip's line names
+                    // its bones and its length (`… · 16 bones · 1 s · loops`), so that is the test.
+                    let bound = applied.contains("bones ·")
+                    let verdict = (played && bound) ? "plays when picked" : "DID NOT play when picked"
                     note("animations: the skin's clip " + verdict + " — \"" + applied + "\"")
                     shot("07b skin clip picked")
-                    if !played {
-                        problems.append("picking the skin's own clip on the shelf did not put it on the rig")
+                    if !(played && bound) {
+                        problems.append("picking the skin's own clip on the shelf did not put it on the rig (\"\(applied)\")")
                     }
                 }
             }
