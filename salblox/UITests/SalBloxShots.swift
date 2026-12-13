@@ -78,7 +78,6 @@ final class SalBloxShots: XCTestCase {
             // thing the owner asked to see.
             let stage = mounted.frame
             note("avatar3D \(r(stage))")
-            shot("00 avatar mounted")
             let band = stage.insetBy(dx: 6, dy: 6)
             // The copy the lane launched with needs the model, its look and the re-dress that puts
             // the skin's own stance on the rig — measured on this runner, ~60 s from the stage
@@ -87,14 +86,19 @@ final class SalBloxShots: XCTestCase {
             // of the band), so this waits the time out and says so instead of guessing.
             sleep(70)
             note("the idle frames below are 70 s after the stage appeared — the copy's re-dress is behind them (probe.log names the look that was installed)")
+            // The mounted frame is taken here, not the instant `avatar3D` appears: run 41 asked for
+            // that first screenshot while the app's main thread was still inside the 5 MB parse and
+            // the runner gave up after 54 s ("Failed to get screenshot: Timed out"). A settled stage
+            // is also the frame that is worth keeping.
+            shot("00 avatar mounted")
 
-            let a = app.screenshot()
+            let a = capture()
             shot("01 idle a")
             sleep(1); usleep(200_000)
-            let b = app.screenshot()
+            let b = capture()
             shot("02 idle b")
             sleep(1); usleep(400_000)
-            let c = app.screenshot()
+            let c = capture()
             shot("03 idle c")
 
             // «Стоит в R6, анимации нет» is settled by watching the figure, not by two frames a breath
@@ -104,10 +108,10 @@ final class SalBloxShots: XCTestCase {
             // give four samples half a cycle wide; the travel is the spread of the head's own centre
             // across them, which no single gap can alias to zero.
             sleep(2); usleep(800_000)
-            let d = app.screenshot()
+            let d = capture()
             shot("03b idle wide")
             sleep(2); usleep(800_000)
-            let e = app.screenshot()
+            let e = capture()
             shot("03c idle wide 2")
 
             let first = pixelDiff(a, b, region: band)
@@ -179,43 +183,47 @@ final class SalBloxShots: XCTestCase {
                     problems.append("no silhouette columns could be measured in the avatar band")
                 }
 
-                // «Стоит в R6, анимации нет» is a claim about the HEAD — at arm's length the rest of the
-                // figure barely reads. Measured, not asserted: the head's own centre from the pixels that
-                // stand out of their row's median (a studio gradient has none), on the last frame
-                // against the first. This runner renders in software and can tick twice in eleven
-                // seconds, so the number is reported and the stance's real amplitude is the one
-                // probe.log measures over a full 24 s of clock — a hard floor here failed a stance that
-                // was already moving (run 33 read 0.0 % while the band itself had changed 11 %).
-                let crownBand = CGRect(x: band.minX, y: band.minY, width: band.width, height: band.height * 0.26)
-                if let ha = headCentre(a, region: crownBand), let hc = headCentre(c, region: crownBand) {
-                    let travel = abs(ha - hc) / (Double(band.height) / 3) * 100
-                    note(String(format: "head sway: %.1f %% of the band between idle-a and idle-c (the crown's own ink; the stance's full amplitude is the probe.log line)", travel))
-                } else {
-                    note("head sway: no ink in the crown region — nothing to measure there")
-                }
-                // …and across the four frames, which is what has to show a MOVING pose: a head that
-                // keeps the same centre over half a lean cycle is the frozen stance the owner called
-                // R6, whatever the probe's own sweep says. The centres are printed in band pixels so
-                // the number can be checked against the pictures.
-                let samples: [(String, XCUIScreenshot)] = [("a", a), ("b", b), ("c", c), ("d", d), ("e", e)]
-                var centres: [String] = [], values: [Double] = []
-                for (name, frame) in samples {
-                    if let cx = headCentre(frame, region: crownBand) {
-                        centres.append(String(format: "%@ %.1f", name, cx))
-                        values.append(cx)
+                // «Стоит в R6, анимации нет» is a claim about the HEAD, and the crown band this used
+                // to measure was the top 26 % of the whole stage: the app draws its own UI panels
+                // over the 3D view (profile top-left, Robux pill top-right), those never move, and
+                // they carried most of the ink's weight — run 40 read 0.7 % for a stance the probe
+                // measures at 6.9 %, and a later 4 % floor would have failed a moving figure.
+                // Measure the FIGURE's own box instead: the largest contiguous run of columns that
+                // changed between the first and the last frame (the figure is one block; the panels
+                // are separate runs at the edges), then its top 30 % — the head — at full resolution.
+                if let box = figureBox(a, e, band: band) {
+                    let headRect = CGRect(x: band.minX + CGFloat(box.x0) * 3,
+                                          y: band.minY + CGFloat(box.y0) * 3,
+                                          width: CGFloat(box.x1 - box.x0 + 1) * 3,
+                                          height: CGFloat(box.y1 - box.y0 + 1) * 3 * 0.30)
+                    note("figure box: columns \(box.x0)…\(box.x1) of \(Int(band.width / 3)), rows \(box.y0)…\(box.y1) at 1/3 scale — the run that moved")
+                    let samples: [(String, XCUIScreenshot)] = [("a", a), ("b", b), ("c", c), ("d", d), ("e", e)]
+                    var centres: [String] = [], values: [Double] = []
+                    for (name, frame) in samples {
+                        if let cx = headCentre(frame, region: headRect, scale: 3) {
+                            centres.append(String(format: "%@ %.1f", name, cx))
+                            values.append(cx)
+                        }
                     }
-                }
-                if let lo = values.min(), let hi = values.max(), values.count >= 3 {
-                    let travel = (hi - lo) / (Double(band.height) / 3) * 100
-                    let spanned = pixelDiff(a, e, region: band)
-                    let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
-                    note(String(format: "head across %d frames (band px: %@): travel %.1f px = %.1f %% of the band, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
-                                values.count, centres.joined(separator: ", "), hi - lo, travel, share))
-                    if travel < 4 {
-                        problems.append(String(format: "the head barely moves across %.1f s (%.1f px = %.1f %% of the band, centres %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                    if let lo = values.min(), let hi = values.max(), values.count >= 3 {
+                        // Pixels at 3x: 1 % of the band's height is 6 px here, and the stance's own
+                        // lean is ~8.6 px, so 3 % is a floor a frozen figure cannot reach by noise.
+                        let travel = (hi - lo) / Double(band.height) * 100
+                        let spanned = pixelDiff(a, e, region: band)
+                        let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
+                        note(String(format: "head across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
+                                    values.count, centres.joined(separator: ", "), hi - lo, travel, share))
+                        // A frozen figure keeps its head within a pixel or two of the same place;
+                        // the stance's own 3.8° lean moves it 7–9 px at 3x over half a cycle, and run
+                        // 40 (four frames over a whole 11.4 s cycle, full-res) measured 8.6 px.
+                        if travel < 3 {
+                            problems.append(String(format: "the head barely moves across %.1f s (%.1f px at 3x = %.1f %% of the band, centres %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                        }
+                    } else {
+                        problems.append("the head could not be found in the figure for enough frames — nothing to measure")
                     }
                 } else {
-                    note("head across frames: no ink in the crown region of enough frames — nothing to measure there")
+                    problems.append("nothing in the avatar band changed between the first and the last idle frame — the figure is frozen")
                 }
             } else {
                 problems.append("no silhouette found in the avatar band: the ink rows could not be measured")
@@ -367,7 +375,7 @@ final class SalBloxShots: XCTestCase {
                       f.minY > screenFrame.minY + 40, f.maxY < screenFrame.maxY - 40 else { continue }
                 let art = CGRect(x: f.minX + 6, y: f.minY + 6,
                                  width: f.width - 12, height: f.width - 12)
-                guard let stats = bandStats(app.screenshot(), region: art) else { continue }
+                guard let stats = bandStats(capture(), region: art) else { continue }
                 sds.append(String(format: "%.1f", stats.sd))
                 if stats.sd >= 6 { drawn += 1 }
             }
@@ -465,11 +473,11 @@ final class SalBloxShots: XCTestCase {
                             // `part: 30`) and installs what comes back. Run 36 printed the part line
                             // and never sent the request, and `06c` was a picture of a tile — so the
                             // frame before and the frame after are measured now.
-                            let wornBefore = app.screenshot()
+                            let wornBefore = capture()
                             row.tap()
                             sleep(16)
                             shot("06c one leg only")
-                            let wornAfter = app.screenshot()
+                            let wornAfter = capture()
                             let figure = mounted.frame.insetBy(dx: 6, dy: 6)
                             let worn = pixelDiff(wornBefore, wornAfter, region: figure)
                             if worn.total > 0 {
@@ -662,8 +670,18 @@ final class SalBloxShots: XCTestCase {
         return nil
     }
 
+    /// A frame straight off the simulator's display, not the app's own accessibility snapshot.
+    ///
+    /// `app.screenshot()` asks the APP for a snapshot, and run 41 died on the first one it asked for:
+    /// "Failed to get screenshot: Timed out while requesting screenshot", 54 s into the call, because
+    /// the app's main thread was still inside the 5 MB OBJ parse. `XCUIScreen` captures from the
+    /// runner's side, so a busy app cannot time the frame out — the frames are the point of this lane.
+    private func capture() -> XCUIScreenshot {
+        XCUIScreen.main.screenshot()
+    }
+
     private func shot(_ name: String) {
-        let shot = app.screenshot()
+        let shot = capture()
         let a = XCTAttachment(screenshot: shot)
         a.name = name
         a.lifetime = .keepAlways
@@ -760,14 +778,18 @@ final class SalBloxShots: XCTestCase {
         return top >= 0 && bottom > top ? (top, bottom) : nil
     }
 
-    /// The head's own centre in a region, in that region's 1/3-scale pixels: the weighted mean column
-    /// of the pixels that stand more than 12/255 out of their own ROW's median. A studio backdrop is a
-    /// vertical gradient — it varies down a column but not across a row — so the row median takes it
-    /// out and what is left is the figure's ink. `inkCols` on the crown read the gradient as structure
-    /// and returned the band's own edges twice, which is how a real 6 % sway measured 0.0 %.
-    private func headCentre(_ image: XCUIScreenshot, region: CGRect) -> Double? {
-        let scale: CGFloat = 1.0 / 3
+    /// The head's own centre in a region, in the region's own `scale`d pixels: the weighted mean
+    /// column of the pixels that stand more than 12/255 out of their own ROW's median. A studio
+    /// backdrop is a vertical gradient — it varies down a column but not across a row — so the row
+    /// median takes it out and what is left is the figure's ink. `inkCols` on the crown read the
+    /// gradient as structure and returned the band's own edges twice, which is how a real 6 % sway
+    /// measured 0.0 %.
+    ///
+    /// Callers hand it a window that holds the figure and nothing else: at `scale` 1/3 the whole band
+    /// also contains the app's own UI panels, and those are static, so they pin the centroid in place.
+    private func headCentre(_ image: XCUIScreenshot, region: CGRect, scale: CGFloat = 1.0 / 3) -> Double? {
         guard let g = gray(image, region: region, scale: scale), !g.isEmpty else { return nil }
+
         let w = max(Int(region.width * scale), 2), h = max(Int(region.height * scale), 2)
         guard w * h <= g.count else { return nil }
         var sum = 0.0, weight = 0.0
@@ -781,6 +803,39 @@ final class SalBloxShots: XCTestCase {
             }
         }
         return weight > 0 ? sum / weight : nil
+    }
+
+    /// The figure's own box inside the band, in the 1/3-scale pixels the pixel helpers use: the
+    /// largest contiguous run of columns that changed between two frames, and the rows that run
+    /// covers. The app paints its own UI over the 3D view (profile panel top-left, Robux pill
+    /// top-right, undo bottom-left); those panels never change, so they are separate runs at the
+    /// edges, while the figure — breath, lean, turntable — is one block in the middle.
+    private func figureBox(_ a: XCUIScreenshot, _ e: XCUIScreenshot, band: CGRect) -> (x0: Int, x1: Int, y0: Int, y1: Int)? {
+        let scale: CGFloat = 1.0 / 3
+        guard let ga = gray(a, region: band, scale: scale), let ge = gray(e, region: band, scale: scale) else { return nil }
+        let w = max(Int(band.width * scale), 2), h = max(Int(band.height * scale), 2)
+        guard w * h <= min(ga.count, ge.count) else { return nil }
+        var rows = [[Int]](repeating: [], count: w)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * w + x
+                if abs(Int(ga[i]) - Int(ge[i])) > 8 { rows[x].append(y) }
+            }
+        }
+        var bestX0 = -1, bestX1 = -1, x = 0
+        while x < w {
+            if rows[x].isEmpty { x += 1; continue }
+            let start = x
+            while x < w && !rows[x].isEmpty { x += 1 }
+            if bestX0 < 0 || (x - start) > (bestX1 - bestX0 + 1) { bestX0 = start; bestX1 = x - 1 }
+        }
+        // Fewer than 8 columns of change is a tile repainting, not a figure.
+        guard bestX0 >= 0, bestX1 - bestX0 >= 7 else { return nil }
+        var y0 = h, y1 = -1
+        for c in bestX0...bestX1 {
+            for y in rows[c] { if y < y0 { y0 = y }; if y > y1 { y1 = y } }
+        }
+        return y1 > y0 ? (bestX0, bestX1, y0, y1) : nil
     }
 
     /// The columns of a region that hold the figure, the same way `inkRows` finds the rows: a column

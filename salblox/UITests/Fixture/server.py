@@ -145,7 +145,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for w in wear:
             name = "look-wear-%s.json" % w.get("id")
             if os.path.isfile(os.path.join(DATA, name)):
-                return self.reply(200, read(name))
+                answer = read(name)
+                # The line the owner reads, the same shape the real service writes to its own log
+                # when it unfolds a package for one slot: `wear: bundle 192 part=LeftLeg -> asset
+                # 139607673`. The asset is not spelled here — it is READ out of the captured answer,
+                # so a capture that ever wore the whole body would say so instead.
+                worn = []
+                try:
+                    definition = json.loads(answer).get("definition") or {}
+                    worn = [int(a["id"]) for a in definition.get("assets") or [] if a.get("id")]
+                except (ValueError, TypeError, KeyError):
+                    worn = []
+                sys.stdout.write("wear: bundle %s part=%s -> %s (the captured one-part render)\n"
+                                 % (w.get("id"), w.get("part"),
+                                    ", ".join("asset %d" % i for i in worn) if worn else "no asset"))
+                sys.stdout.flush()
+                return self.reply(200, answer)
+        if any(w.get("part") for w in wear):
+            # A part asked for and no capture: say it, or the run would show a plain body and read
+            # as "the part filter does nothing" when the lane simply has no answer for it.
+            sys.stdout.write("wear: part asked for but no capture for %s — answering the plain body\n"
+                             % ", ".join(str(w.get("id")) for w in wear))
+            sys.stdout.flush()
         return self.reply(200, read("look-me.json"))
 
     # ----------------------------------------------------------------- helpers
