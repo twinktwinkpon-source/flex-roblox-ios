@@ -60,10 +60,17 @@ final class SalBloxShots: XCTestCase {
         // parses a 5 MB OBJ (measured on run 39: 8.3 s fetch + 14.9 s parse, 34 s to the stage) on
         // top of the shelf's first paint, and ANY query fired into that storm dies with
         // "Failed to get matching snapshots: main thread busy for 30.0 s" — run 39 lost the whole
-        // frame set at the first `avatar3D` query, 39 s into the launch. A frame pair cannot be
-        // photographed before there is a figure, so wait the parse out and then ask: 60 s from the
-        // tab bar covers the worst measured first wear twice over.
-        sleep(60)
+        // frame set at the first `avatar3D` query, and run 43 lost both tests the same way when the
+        // parse took over two minutes. A fixed sleep cannot cover a 3 s parse and a 120 s one at
+        // once, so the app beacons every figure it has FINISHED building to the fixture
+        // (`Probe.stage` → `POST /stage`, `-uitest` only) and this waits for the builds to stop. No
+        // accessibility traffic at all while it works.
+        let built = waitForStage()
+        note("stage: \(stageBeacons()) figure(s) built — the app is \(built ? "done building" : "STILL building after 240 s")")
+        if !built {
+            problems.append("the app never stopped building the figure: no POST /stage arrived for 10 s after the copy")
+        }
+        sleep(3)
 
         // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
         //    figure turns 1.2°/s, rolls ±2° about the chest, scales ±1.5 % and drifts sideways.
@@ -72,24 +79,16 @@ final class SalBloxShots: XCTestCase {
         let mounted = any("avatar3D")
         if mounted.waitForExistence(timeout: 180) {
             // The lane launches with the owner's own copy (`-uitest-copy`): the first look installs,
-            // then the copied skin's look arrives with its own stance and the stage re-dresses. Frames
-            // taken inside that photograph a transition, so wait for the look to change and then for
-            // the stage to go still — the frames below are the copied skin STANDING, which is the
-            // thing the owner asked to see.
+            // then the copied skin's look arrives with its own stance and the stage re-dresses. The
+            // beacons above already waited for that re-dress to finish, so the frames below are the
+            // copied skin STANDING, which is the thing the owner asked to see.
             let stage = mounted.frame
             note("avatar3D \(r(stage))")
             let band = stage.insetBy(dx: 6, dy: 6)
-            // The copy the lane launched with needs the model, its look and the re-dress that puts
-            // the skin's own stance on the rig — measured on this runner, ~60 s from the stage
-            // appearing. A frame-to-frame detector cannot see that swap: the copied look differs
-            // from the first one by about as many pixels as one breath does (measured 9.8 % vs 9.7 %
-            // of the band), so this waits the time out and says so instead of guessing.
-            sleep(70)
-            note("the idle frames below are 70 s after the stage appeared — the copy's re-dress is behind them (probe.log names the look that was installed)")
-            // The mounted frame is taken here, not the instant `avatar3D` appears: run 41 asked for
-            // that first screenshot while the app's main thread was still inside the 5 MB parse and
-            // the runner gave up after 54 s ("Failed to get screenshot: Timed out"). A settled stage
-            // is also the frame that is worth keeping.
+            // The mounted frame is taken now that the stage is settled, not the instant `avatar3D`
+            // appears: run 41 asked for that first screenshot while the app's main thread was still
+            // inside the parse and the runner gave up after 54 s ("Failed to get screenshot:
+            // Timed out"). A settled stage is also the frame that is worth keeping.
             shot("00 avatar mounted")
 
             let a = capture()
@@ -524,11 +523,17 @@ final class SalBloxShots: XCTestCase {
     /// skin's re-dress. A fresh launch with nothing else driven leaves a much smaller tree, and the
     /// profile on disk is now the copied one, so the shelf opens on the stance that copy carried.
     func testZAnimationsShelf() {
+        // The fixture's build counter is cumulative, so the number seen BEFORE this launch is the
+        // baseline: wait for one more build and 8 s of silence, i.e. this launch's own re-dress is
+        // finished. A query into that storm is what killed the old position of this section.
+        let seen = stageBeacons()
         app.launch()
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
-        sleep(10)
-        // Give the launch's own re-dress (model parse + carried idle) time to finish before the first
-        // snapshot: a query into that storm is what killed the old position of this section.
+        let builtHere = waitForStage(minCount: seen + 1, quiet: 8, timeout: 180)
+        note("stage: the second launch built \(stageBeacons() - seen) figure(s) — \(builtHere ? "done" : "STILL building after 180 s")")
+        if !builtHere {
+            problems.append("the second launch never stopped building the figure")
+        }
         let customize = app.buttons["tab-Customize"]
         if customize.waitForExistence(timeout: 40) {
             customize.tap(); sleep(4)
@@ -676,6 +681,42 @@ final class SalBloxShots: XCTestCase {
             if f.height > 1, f.width > 1 { return f }
         }
         return nil
+    }
+
+    /// How many figures the app has finished building, asked of the fixture — plain HTTP from the
+    /// runner, no accessibility traffic. -1 when the fixture cannot be reached.
+    private func stageBeacons() -> Int {
+        let base = ProcessInfo.processInfo.environment["BLOX_API"] ?? "http://127.0.0.1:8099"
+        guard let url = URL(string: base + "/stage") else { return -1 }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        var count = -1
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let n = json["count"] as? Int { count = n }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return count
+    }
+
+    /// Wait until the app has built at least two figures (the first look, then the copied skin's
+    /// re-dress) and has not built one for 10 s. `-uitest-copy` makes exactly those, and the extra
+    /// swaps that follow come within the same second, so silence is the app being finished — which
+    /// is the only moment a UI query is safe on a runner whose main thread is inside the parse.
+    @discardableResult
+    private func waitForStage(minCount: Int = 2, quiet: TimeInterval = 10, timeout: TimeInterval = 240) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = stageBeacons()
+        var still = Date()
+        while Date() < deadline {
+            sleep(2)
+            let now = stageBeacons()
+            if now != last { last = now; still = Date(); continue }
+            if now >= minCount, Date().timeIntervalSince(still) >= quiet { return true }
+        }
+        return false
     }
 
     /// A frame straight off the simulator's display, not the app's own accessibility snapshot.

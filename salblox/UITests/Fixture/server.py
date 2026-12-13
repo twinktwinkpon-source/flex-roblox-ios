@@ -50,6 +50,10 @@ PACKAGES_PAGE = "search-korblox.json"
 
 TYPES = {".png": "image/png", ".json": "application/json", ".obj": "text/plain", ".mtl": "text/plain"}
 
+# How many figures the app has built (`POST /stage` from `Probe.stage`), so the test can wait for the
+# builds to STOP instead of sleeping a number that is only right on a quiet runner.
+STAGE = {"count": 0, "last": None}
+
 
 def read(name):
     with open(os.path.join(DATA, name), "rb") as f:
@@ -62,7 +66,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body, kind="application/json", headers=None):
+    def reply(self, code, body, kind="application/json", headers=None, log=True):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         if isinstance(body, str):
@@ -75,9 +79,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
-        sys.stdout.write("%s %s %s %d\n" % (time.strftime("%H:%M:%S"), self.command,
-                                            self.path[:110], code))
-        sys.stdout.flush()
+        if log:
+            sys.stdout.write("%s %s %s %d\n" % (time.strftime("%H:%M:%S"), self.command,
+                                                self.path[:110], code))
+            sys.stdout.flush()
 
     # ------------------------------------------------------------------ GET
     def do_GET(self):
@@ -86,6 +91,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if asked.path == "/budget":
             # No render is ever done here, so there is no Roblox budget to report.
             return self.reply(200, {"left": None, "resetIn": 0})
+        if asked.path == "/stage":
+            # Quiet: the lane polls this every 2 s for minutes, and a request line per poll would
+            # bury the `wear:` line the report is read for.
+            return self.reply(200, {"count": STAGE["count"], "last": STAGE["last"]}, log=False)
         if asked.path == "/me":
             return self.reply(200, read("me.json"))
         if asked.path == "/me/wardrobe":
@@ -125,6 +134,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         asked = urllib.parse.urlparse(self.path)
+        if asked.path == "/stage":
+            # The app's own beacon (`Probe.stage`, `-uitest` only) after it has BUILT a figure. The
+            # lane polls GET /stage and waits for the builds to stop, because a UI query fired while
+            # the app's main thread is inside the OBJ parse times out instead of answering.
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            raw = self.rfile.read(n) if n else b""
+            try:
+                version = (json.loads(raw or b"{}") or {}).get("v")
+            except ValueError:
+                version = None
+            STAGE["count"] += 1
+            STAGE["last"] = version
+            sys.stdout.write("stage: figure built v%s (#%d)\n" % (version, STAGE["count"]))
+            sys.stdout.flush()
+            return self.reply(200, {"count": STAGE["count"], "last": version})
         if asked.path != "/look":
             return self.reply(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length", 0) or 0)

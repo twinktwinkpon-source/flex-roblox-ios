@@ -1715,6 +1715,7 @@ struct Avatar3DView: UIViewRepresentable {
             view.isPlaying = animate
             view.rendersContinuously = animate
             Probe.say("idle: outfit swapped into a live stage (v\(version)), playing=\(view.isPlaying), animate=\(animate)")
+            Probe.stage(version)      // the lane waits for builds to stop, it cannot query during one
             return
         }
         let made = AvatarScene.make()
@@ -1726,6 +1727,7 @@ struct Avatar3DView: UIViewRepresentable {
         context.coordinator.stage = made
         made?.turntable.eulerAngles.y = context.coordinator.angle
         Probe.say("idle: stage built (v\(version)) scene=\(made != nil) playing=\(view.isPlaying)")
+        Probe.stage(version)          // built: the lane may look at the tree again
     }
 }
 

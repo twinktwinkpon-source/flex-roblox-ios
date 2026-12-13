@@ -40,4 +40,21 @@ enum Probe {
     static func ms(_ since: Date) -> String {
         "\(Int(Date().timeIntervalSince(since) * 1000)) ms"
     }
+
+    /// The shots lane cannot ASK the app anything while its main thread is inside a 5 MB OBJ parse —
+    /// a UI query fired then dies with "main thread busy for 30.0 s" (run 43 lost both tests that
+    /// way, the parse taking over two minutes on a starved runner). So the app TELLS the lane when a
+    /// figure has been built: one POST per dress to `<service>/stage`, `-uitest` only, fire-and-forget
+    /// like `ship`. The lane's fixture counts them and the test waits for the builds to stop before it
+    /// touches the accessibility tree at all — a fixed sleep cannot be right for a 3 s parse and a
+    /// 120 s one at the same time.
+    static func stage(_ version: Int) {
+        guard ProcessInfo.processInfo.arguments.contains("-uitest"),
+              let url = URL(string: Roblox.service + "/stage") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data("{\"v\":\(version)}".utf8)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request).resume()
+    }
 }
