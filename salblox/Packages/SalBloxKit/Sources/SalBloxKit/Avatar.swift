@@ -161,6 +161,17 @@ public func lookRequest(user: String) -> Data {
     (try? JSONSerialization.data(withJSONObject: ["user": user])) ?? Data()
 }
 
+/// The slot a body-part asset type stands for, spelled the way the service spells it.
+///
+/// `wear` carries `"part": "LeftLeg"` rather than the bare asset type, because the service echoes the
+/// request back in its own probe line (`wear: bundle 192 part=LeftLeg -> asset 139607673 (type 30)`),
+/// and that line is what the owner reads to see one leg go on instead of a whole package. The service
+/// takes either — it normalises the name through `PART_TYPES` (`leftleg` → 30) or a number as is.
+public func partSlotName(_ kind: Int) -> String {
+    [27: "Torso", 28: "RightArm", 29: "LeftArm", 30: "LeftLeg", 31: "RightLeg",
+     17: "Head", 79: "Head"][kind] ?? "part\(kind)"
+}
+
 public func lookRequest(definition: String?, wear items: [Item]) -> Data {
     let base = definition.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? NSNull()
     // The on-disk look cache is keyed by these exact bytes. Sorted keys and a sorted wear list mean
@@ -173,13 +184,13 @@ public func lookRequest(definition: String?, wear items: [Item]) -> Data {
     // different looks and must not share a cached model.
     let wear = items.map { item -> [String: Any] in
         var row: [String: Any] = ["id": item.id, "bundle": item.bundle]
-        if let part = item.part { row["part"] = part }
+        if let part = item.part { row["part"] = partSlotName(part) }
         return row
     }
     .sorted { a, b in
         let left = (a["id"] as? Int64) ?? 0, right = (b["id"] as? Int64) ?? 0
         if left != right { return left < right }
-        return ((a["part"] as? Int) ?? 0) < ((b["part"] as? Int) ?? 0)
+        return ((a["part"] as? String) ?? "") < ((b["part"] as? String) ?? "")
     }
     return (try? JSONSerialization.data(withJSONObject: ["base": base, "wear": wear], options: [.sortedKeys])) ?? Data()
 }

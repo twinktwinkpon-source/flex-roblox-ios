@@ -1065,9 +1065,10 @@ struct AppearanceView: View {
     }
 
     /// The line the owner reads for the Korblox report: which bundle, which part, and that it is only
-    /// that part. The service answers with the asset it kept (`wear: bundle 244 part=30 → asset …`).
+    /// that part. The request carries the slot by name, so the service's own answer reads
+    /// `wear: bundle 192 part=LeftLeg -> asset 139607673 (type 30)` — the same words, no look-up.
     private func partLine(_ item: Item, _ part: Int) -> String {
-        "part: bundle \(item.id) as \(Self.partName(part)) only — wear part=\(part), the rest of the body stays"
+        "part: bundle \(item.id) as \(Self.partName(part)) only — wear part=\(partSlotName(part)), the rest of the body stays"
     }
 
     @ViewBuilder
