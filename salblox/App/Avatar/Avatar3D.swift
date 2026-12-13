@@ -1181,15 +1181,21 @@ enum AvatarScene {
         // build that was already visible went out with a number that said it was not.
         let keepScale = stage.turntable.simdScale, keepPos = stage.turntable.simdPosition
         let keepRoll = stage.turntable.eulerAngles.z
+        // The bone layer adds to whatever the clip sampled, so each step puts the clip's own
+        // orientation back before articulating — otherwise the deltas would stack step after step.
+        let keepBones = stage.tracks.map { $0.node.simdOrientation }
         var iLo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), iHi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         let sweep: Float = 24
         for i in 0...96 {
             let clock = Float(i) / 96 * sweep
+            for (j, track) in stage.tracks.enumerated() { track.node.simdOrientation = keepBones[j] }
             Idle.pose(stage, clock: clock)
+            Idle.articulate(stage, clock: clock)
             let w = head.simdWorldPosition
             iLo = simd_min(iLo, w)
             iHi = simd_max(iHi, w)
         }
+        for (j, track) in stage.tracks.enumerated() { track.node.simdOrientation = keepBones[j] }
         stage.turntable.simdScale = keepScale
         stage.turntable.simdPosition = keepPos
         stage.turntable.eulerAngles.z = keepRoll
@@ -1229,7 +1235,9 @@ enum AvatarScene {
                   " y \(String(format: "%.2f", idleSpread.y / height * 100))," +
                   " z \(String(format: "%.2f", idleSpread.z / height * 100));" +
                   " breath ±\(String(format: "%.1f", Idle.breath * 100)) %, a lean of ±" +
-                  "\(String(format: "%.1f", Idle.swayDeg))° at the soles, weight shift ±" +
+                  "\(String(format: "%.1f", Idle.swayDeg))° at the soles, the chest counter-rolling" +
+                  " ±\(String(format: "%.1f", Idle.twistDeg))°, shoulders ±\(String(format: "%.1f", Idle.swingDeg))°" +
+                  " and the head ±\(String(format: "%.1f", Idle.nodDeg))° with the breath, weight shift ±" +
                   "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width, over 24 s of clock) → " + verdict)
     }
 
@@ -1531,23 +1539,71 @@ enum Idle {
     /// and the reason was the weight shift: `swayOfWidth` slides the turn-table one way while the lean
     /// tilts the head the other, and at the head both are ~0.23 units of x — they were cancelling, so
     /// only their difference (2.48 %) reached the screen. The lean is the part a viewer reads, so it is
-    /// the whole sway now (3.8° · 4.09 units of lever = 7.0 % of the height, soles planted) and the
+    /// the whole sway now (4.0° · 4.09 units of lever = 7.3 % of the height, soles planted) and the
     /// bulk shift is down to a trace. Measured, not asserted: `stance: idle` in `probe.log` prints it.
-    static let swayDeg: Float = 3.8
+    static let swayDeg: Float = 4.0
     /// The weight shift that goes with it: this share of the figure's width, side to side. Kept small —
     /// it is the one term that moves the whole figure, soles included, and above ~1 % it cancels the
     /// lean at head height instead of adding to it.
     static let swayOfWidth: Float = 0.006
     static let breathRate: Float = 1.6
-    static let swayRate: Float = 0.55
+    /// Build 64 stood at 0.55 rad/s — one lean every 11.4 s. The owner's report («стоит в R6,
+    /// анимации нет») is about what a phone shows in a two-second glance, and a cycle that long is a
+    /// still picture at that glance. 0.65 rad/s is still slower than a breath and well inside
+    /// "standing", but the shots lane's 8.4 s of frames now spans 0.87 of a cycle instead of 0.74,
+    /// which is also what stops the five-frame measurement from aliasing towards zero.
+    static let swayRate: Float = 0.65
+
+    /// The articulation a rigid tilt cannot fake.
+    ///
+    /// Measured on frames (`head over feet`), a whole-figure lean of 3.8° is 6.9 % of the head's
+    /// height and still read as bolted down, because nothing INSIDE the silhouette moves: the arms
+    /// hang, the chest is a picture. A standing body moves its shoulders with its breath and its
+    /// chest against its hips — so the bones get a small counter-motion on top of the clip, in the
+    /// two rhythms `pose` already uses. These are degrees on top of the sampled clip, one or two,
+    /// never enough to leave a stance.
+    static let swingDeg: Float = 3.0        // shoulders and elbows, with the breath
+    static let twistDeg: Float = 1.6        // the chest counter-rolls the root's lean
+    static let nodDeg: Float = 1.2          // the head keeps its gaze level over the hips
+
+    /// Add the bone layer to whatever the clip just put on the rig. Called from the render tick right
+    /// after the tracks are sampled and from `measureStance`, so the number in `probe.log` is the
+    /// motion on screen. Rotations only: a bone's position stays the clip's, which is what keeps the
+    /// bound parts from tearing and the feet from skating.
+    static func articulate(_ stage: AvatarStage3D, clock: Float) {
+        let b = sin(clock * breathRate)
+        let s = sin(clock * swayRate)
+        for (node, _) in stage.tracks {
+            guard let name = node.name else { continue }
+            var axis = SIMD3<Float>(0, 0, 1)
+            var deg: Float = 0
+            switch name {
+            case "UpperTorso": deg = -twistDeg * s
+            case "LowerTorso": deg = twistDeg * 0.5 * s
+            case "Head": deg = nodDeg * s; axis = SIMD3<Float>(0.34, 0, 0.94)
+            case "LeftUpperArm": deg = swingDeg * b
+            case "RightUpperArm": deg = -swingDeg * b
+            case "LeftLowerArm": deg = swingDeg * 0.45 * b
+            case "RightLowerArm": deg = -swingDeg * 0.45 * b
+            default: continue
+            }
+            let q = simd_quatf(angle: deg * .pi / 180, axis: simd_normalize(axis))
+            node.simdOrientation = node.simdOrientation * q
+        }
+    }
 
     /// The band the owner named in build 64's report: the head must travel 6–8 % of the figure's
     /// height, and 15 % is where a stance starts to read as a dance. The `stance: idle` line marks
-    /// the measurement against this band, so a build says "inside" or by how much it misses —
-    /// measured offline on six real avatars by replaying `RigBinder.bind` and this pose
-    /// (`rigwork/stance_offline.py`): 6.94 % (Stickmasterluke, the lane's copied skin), 8.81
-    /// (Roblox), 8.48 (Loleris), 9.07 (Den_S), 8.53 (Gusmanak), 8.78 (Shedletsky) at these numbers,
-    /// and 5.7–7.5 % for the 3.2° lean that measured 4.51 % in run 34 and read as bolted down.
+    /// the measurement against this band, so a build says "inside" or by how much it misses.
+    ///
+    /// Build 64 shipped 6.94 % of the height on the lane's copied skin and still read as bolted
+    /// down: the head moved, nothing inside the silhouette did. So the answer was articulation and
+    /// tempo, not more lean — `articulate` moves the shoulders, chest and head, `swayRate` takes the
+    /// lean from one every 11.4 s to one every 9.7 s, and the lean itself only goes 3.8° → 4.0°.
+    /// Replayed offline on the four real `/look` renders in `UITests/Fixture/data/files` with
+    /// `tools/stance.py --breath 0.04 --sway 4.0 --shift 0.006`: 7.34 % (the lane's skin), 9.17,
+    /// 9.82, 9.82 — the lane's skin inside the band, the broader bodies just above it and all of
+    /// them under half the ceiling.
     static let band: ClosedRange<Float> = 6...8
     /// Past this the "idle" is a dance; the shots lane uses the same number as its backstop.
     static let ceiling: Float = 15
@@ -1653,6 +1709,10 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
             node.simdPosition = place
             node.simdOrientation = turn
         }
+        // …and the layer that makes it read as a body rather than a tilting picture: shoulders with
+        // the breath, the chest against the lean, the head keeping its gaze level. Same two rhythms
+        // as `Idle.pose`, applied to the bones the clip just posed.
+        Idle.articulate(stage, clock: Float(time))
         SCNTransaction.commit()
     }
 }

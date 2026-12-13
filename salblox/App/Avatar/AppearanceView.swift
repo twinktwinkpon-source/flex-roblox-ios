@@ -772,7 +772,10 @@ struct AppearanceView: View {
     private func catalogTile(_ item: Item) -> some View {
         let trying = store.trial?.key == item.key
         return Button {
-            if trying || store.owns(item) != nil { open(.item(item)) } else {
+            // A row in a PART slot is always a wear, even when the package is already owned: "on as
+            // the left leg" is not "on", and opening the item page instead is exactly how the second
+            // leg (or the same package in another slot) became untappable.
+            if item.part == nil, trying || store.owns(item) != nil { open(.item(item)) } else {
                 if let part = item.part { Probe.say(partLine(item, part)) }
                 store.tryOn(item)
                 typing = false
@@ -1051,10 +1054,16 @@ struct AppearanceView: View {
         slot.shelf == .body ? slot.exactKind : nil
     }
 
-    /// The row as it must be worn from this slot: a body package picked from "Left Leg" keeps only its
-    /// leg asset. An item that does not carry that part is left exactly as it is.
+    /// The row as it must be worn from this slot: a body package picked from "Left Leg" is asked for
+    /// as that leg, ALWAYS. The old gate (`item.partTypes.contains(part)`) silently wore the whole
+    /// package whenever the row did not carry Roblox's `bundledItems` — a package the wardrobe knows
+    /// only as assets, or a shelf whose answer came back without them — which is exactly the owner's
+    /// «нельзя выставить только ногу Korblox отдельно». The service reads the package's own asset
+    /// types from `catalog/v1/bundles/<id>/details` and answers with the one asset that IS this part
+    /// (`wear: bundle 192 part=LeftLeg -> asset 139607673 (type 30)`), and with nothing from that
+    /// package when it has no such part, so the client does not have to know the types at all.
     private func parted(_ item: Item, _ slot: Slot) -> Item {
-        guard let part = slotPart(slot), item.bundle, item.partTypes.contains(part) else { return item }
+        guard let part = slotPart(slot), item.bundle else { return item }
         var copy = item
         copy.part = part
         return copy

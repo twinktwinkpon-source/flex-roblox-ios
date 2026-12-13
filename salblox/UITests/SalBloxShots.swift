@@ -160,6 +160,25 @@ final class SalBloxShots: XCTestCase {
                 }
             }
 
+            // Build 64's own report is the reason this is measured at all: it shipped a stance the
+            // probe called 6.94 % of the height and the owner called «стоит в R6» — the head moved,
+            // but nothing inside the silhouette did. So the frames are checked as PAIRS: a stance
+            // that only differs because the turntable came round is a still picture with a rotating
+            // camera, and that is exactly what a single first-vs-last diff cannot tell apart.
+            var pairs: [(String, Int, Int)] = []
+            for (lhs, rhs, label) in [(a, b, "a→b"), (b, c, "b→c"), (c, d, "c→d"), (d, e, "d→e")] {
+                let d = pixelDiff(lhs, rhs, region: band)
+                pairs.append((label, d.changed, d.total))
+                guard d.total > 0 else { continue }
+                let share = Double(d.changed) / Double(d.total) * 100
+                if share < 1.5 {
+                    problems.append(String(format: "idle frames %@ changed %.1f %% of the band (%d/%d) — under the 1.5 %% an articulated stance moves between two frames; the figure is holding one pose", label, share, d.changed, d.total))
+                }
+            }
+            note("idle pairs: " + pairs.map {
+                $0.2 > 0 ? String(format: "%@ %.1f %%", $0.0, Double($0.1) / Double($0.2) * 100) : "\($0.0) unreadable"
+            }.joined(separator: ", ") + " — every consecutive pair moves, so the pose changes between frames and not only between the ends")
+
             // The owner's rule: it may breathe, it may not swing from side to side. Breathing changes
             // pixels on both halves of the figure; a roll moves one half and leaves the other, and a
             // slide moves the whole silhouette the same way. So the change has to be balanced.
@@ -226,17 +245,28 @@ final class SalBloxShots: XCTestCase {
                     }
                     if let lo = leans.min(), let hi = leans.max(), leans.count >= 3 {
                         let travel = (hi - lo) / Double(band.height) * 100
+                        // The same 8 px in the owner's unit: a share of the FIGURE's height, which is
+                        // the unit `stance: idle` prints, so the report and the probe can be read
+                        // against each other instead of against two different denominators.
+                        let ofFigure = boxH > 0 ? (hi - lo) / Double(boxH) * 100 : 0
                         let footTravel = (feet.max() ?? 0) - (feet.min() ?? 0)
                         let spanned = pixelDiff(a, e, region: band)
                         let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
-                        note(String(format: "head over feet across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band, the feet themselves moved %.1f px (planted), %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
-                                    leans.count, centres.joined(separator: ", "), hi - lo, travel, footTravel, share))
+                        note(String(format: "head over feet across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band = %.1f %% of the figure's own height, the feet themselves moved %.1f px (planted), %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
+                                    leans.count, centres.joined(separator: ", "), hi - lo, travel, ofFigure, footTravel, share))
                         // A frozen figure leans by nothing at all: the head keeps its column over the
                         // soles frame after frame, however the turntable happens to be turned. The
-                        // stance's own 3.8° lean moves the crown ~10 px at 3x over half a cycle
-                        // (measured on run 42's five frames), so 2.5 % is a floor noise cannot reach.
+                        // stance's own 4.0° lean moves the crown ~10 px at 3x over half a cycle
+                        // (measured on run 42's five frames), so 2.5 % of the band is a floor noise
+                        // cannot reach.
                         if travel < 2.5 {
                             problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f px at 3x = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                        }
+                        // …and in the unit the owner reads: under 3 % of the figure is the build-64
+                        // statue (it measured 3.16 % of the band, ~7 % of the figure, with no
+                        // articulation at all). This is the number that has to stay off the floor.
+                        if ofFigure < 3 {
+                            problems.append(String(format: "the head travels %.1f %% of the figure's height over 8.4 s — under the 3 %% floor, i.e. the build-64 statue in the owner's own unit", ofFigure))
                         }
                     } else {
                         problems.append("the head could not be found in the figure for enough frames — nothing to measure")

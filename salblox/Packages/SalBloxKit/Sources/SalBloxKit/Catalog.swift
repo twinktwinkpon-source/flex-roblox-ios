@@ -98,6 +98,12 @@ public struct Slot: Hashable, Sendable {
             // in the leg slot and nowhere else.
             if takesBundles { return item.bundleType == nil || item.bundleType == 1 }
             guard item.bundleType == 1, !kinds.isEmpty else { return false }
+            // A package whose own asset types are unknown (the answer carried no `bundledItems`, or
+            // the row came from a shelf that does not list them) is still offered here: the service
+            // checks the real types and answers with the part or with nothing at all, so offering it
+            // can never wear a whole body from a part slot — refusing it would hide Korblox from
+            // "Left Leg", which is the owner's report.
+            if item.parts == nil { return true }
             return !kinds.isDisjoint(with: item.partTypes)
         }
         guard let kind = item.kind else { return shelf == .accessories && name == "Other" }
