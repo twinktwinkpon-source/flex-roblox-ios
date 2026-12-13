@@ -1195,6 +1195,11 @@ enum AvatarScene {
         stage.turntable.eulerAngles.z = keepRoll
         let idleHead = pct(iLo, iHi)
         let idleSpread = iHi - iLo
+        // A re-dress in flight has no figure to measure: the model is being swapped, `stage.height`
+        // can read a fraction of a unit for one tick, and the same travel then comes out as hundreds
+        // of percent. Build 38's log has exactly that line — `OVER the 6–8 % band by 290.77` — a
+        // moment before the honest `6.94 % … inside`. Say nothing rather than something absurd.
+        guard height >= 1, idleHead <= Idle.ceiling * 4 else { return }
 
         Probe.say("stance: clip — head x \(String(format: "%.3f", travel.x)) z \(String(format: "%.3f", travel.z))" +
                   " y \(String(format: "%.3f", travel.y)) over \(String(format: "%.1f", stage.duration)) s" +
@@ -1203,7 +1208,10 @@ enum AvatarScene {
         // The owner's unit, and his band: 6–8 % of the height is a stance a phone reads as alive,
         // 15 % is a dance. A build used to answer "VISIBLE" from 0.5 %, which is how a 3.16 % statue
         // shipped as a fix; the line now says where the number sits against the band itself.
-        let reach = max(clipHead, idleHead)
+        // The band is about the STANCE, so it is judged on the idle sweep alone: `max(clipHead,
+        // idleHead)` mixed in a clip that was not playing and could read anything on a half-dressed
+        // figure.
+        let reach = idleHead
         let band = Idle.band
         let verdict: String
         if reach < band.lowerBound {
