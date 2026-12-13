@@ -12,6 +12,11 @@ final class SalBloxShots: XCTestCase {
     private var notes: [String] = []
     private var problems: [String] = []
 
+    /// The 3D stage's place on this lane's 402×874 simulator, measured in every run since build 65
+    /// (`avatar3D x0 y112 w402 h211`). The idle frames are cut from it without asking the app: a
+    /// query into a re-dress blocks for 30 s and then fails the test, and the frames are the point.
+    static let stageFrame = CGRect(x: 0, y: 112, width: 402, height: 211)
+
     override func setUp() {
         continueAfterFailure = true          // a failed check must not cost the screenshots
         var args = ["-uitest", "-uitest-me", "-autodraw"]
@@ -66,7 +71,8 @@ final class SalBloxShots: XCTestCase {
         // (`Probe.stage` → `POST /stage`, `-uitest` only) and this waits for the builds to stop. No
         // accessibility traffic at all while it works.
         let built = waitForStage()
-        note("stage: \(stageBeacons()) figure(s) built — the app is \(built ? "done building" : "STILL building after 240 s")")
+        let seen = stageBeacons()
+        note("stage: \(seen.built) figure(s) built, version \(seen.builtVersion) drawn as \(seen.drawnVersion) — the app is \(built ? "done building" : "STILL building after 240 s")")
         if !built {
             problems.append("the app never stopped building the figure: no POST /stage arrived for 10 s after the copy")
         }
@@ -76,14 +82,20 @@ final class SalBloxShots: XCTestCase {
         //    figure turns 1.2°/s, rolls ±2° about the chest, scales ±1.5 % and drifts sideways.
         //    Two frames 1.2 s apart must move real pixels inside the SceneKit view itself; 0 means
         //    the renderer never ticked (probe.log carries the "idle: N ticks in …" line either way).
-        let mounted = any("avatar3D")
-        if mounted.waitForExistence(timeout: 180) {
+        // The frames are measured on the stage's OWN place, not on an element query: asking for
+        // `avatar3D` right after a re-dress is what timed out in runs 39, 43 and 44 ("main thread
+        // busy for 30.0 s" while the app is still installing the copy), and a screenshot taken in
+        // that window times out with it. On this lane's 402×874 simulator the stage has been
+        // x0 y112 w402 h211 in every run, so the band is a constant here and the pixel checks below
+        // are what prove a figure is really drawn in it; the ELEMENT is queried once the app is idle
+        // (the shelf step) and its frame has to match this band.
+        do {
             // The lane launches with the owner's own copy (`-uitest-copy`): the first look installs,
             // then the copied skin's look arrives with its own stance and the stage re-dresses. The
             // beacons above already waited for that re-dress to finish, so the frames below are the
             // copied skin STANDING, which is the thing the owner asked to see.
-            let stage = mounted.frame
-            note("avatar3D \(r(stage))")
+            let stage = Self.stageFrame
+            note("stage: measuring x\(Int(stage.minX)) y\(Int(stage.minY)) \(Int(stage.width))×\(Int(stage.height)) — the layout's own place, not a query into a busy app")
             let band = stage.insetBy(dx: 6, dy: 6)
             // The mounted frame is taken now that the stage is settled, not the instant `avatar3D`
             // appears: run 41 asked for that first screenshot while the app's main thread was still
@@ -254,9 +266,20 @@ final class SalBloxShots: XCTestCase {
                     problems.append(String(format: "the crown of the avatar band is empty (sd %.1f) — the figure may have no head", s.sd))
                 }
             }
+        }
+
+        // Now that the app is idle, prove the stage this band stands for is really on screen: the
+        // query that could not be made while it was building is cheap here, and its frame has to be
+        // the band the frames above were measured in.
+        let stageView = any("avatar3D")
+        if stageView.waitForExistence(timeout: 60) {
+            let f = stageView.frame
+            note("stage element: \(r(f)) — the idle frames measured x\(Int(Self.stageFrame.minX)) y\(Int(Self.stageFrame.minY)) \(Int(Self.stageFrame.width))×\(Int(Self.stageFrame.height))")
+            if abs(f.minY - Self.stageFrame.minY) > 8 || abs(f.height - Self.stageFrame.height) > 8 {
+                problems.append("the 3D stage is at \(r(f)), not where the idle frames were measured — those frames are of something else")
+            }
         } else {
-            shot("00 no avatar")
-            problems.append("the 3D avatar never mounted (no avatar3D element) — Documents/probe.log says why")
+            problems.append("no avatar3D element once the app was idle: the idle frames may be of something else")
         }
 
         // 2. The shelf: does the grid actually fill the sheet, or only a strip of it?
@@ -485,7 +508,7 @@ final class SalBloxShots: XCTestCase {
                             sleep(16)
                             shot("06c one leg only")
                             let wornAfter = capture()
-                            let figure = mounted.frame.insetBy(dx: 6, dy: 6)
+                            let figure = Self.stageFrame.insetBy(dx: 6, dy: 6)
                             let worn = pixelDiff(wornBefore, wornAfter, region: figure)
                             if worn.total > 0 {
                                 let share = Double(worn.changed) / Double(worn.total)
@@ -526,11 +549,11 @@ final class SalBloxShots: XCTestCase {
         // The fixture's build counter is cumulative, so the number seen BEFORE this launch is the
         // baseline: wait for one more build and 8 s of silence, i.e. this launch's own re-dress is
         // finished. A query into that storm is what killed the old position of this section.
-        let seen = stageBeacons()
+        let before = stageBeacons().built
         app.launch()
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
-        let builtHere = waitForStage(minCount: seen + 1, quiet: 8, timeout: 180)
-        note("stage: the second launch built \(stageBeacons() - seen) figure(s) — \(builtHere ? "done" : "STILL building after 180 s")")
+        let builtHere = waitForStage(minCount: max(before, 0) + 1, quiet: 8, timeout: 180)
+        note("stage: the second launch built \(stageBeacons().built - before) figure(s) — \(builtHere ? "done" : "STILL building after 180 s")")
         if !builtHere {
             problems.append("the second launch never stopped building the figure")
         }
@@ -683,22 +706,25 @@ final class SalBloxShots: XCTestCase {
         return nil
     }
 
-    /// How many figures the app has finished building, asked of the fixture — plain HTTP from the
-    /// runner, no accessibility traffic. -1 when the fixture cannot be reached.
-    private func stageBeacons() -> Int {
+    /// What the app has built, asked of the fixture — plain HTTP from the runner, no accessibility
+    /// traffic. `built` is the number of figures, `builtVersion`/`drawnVersion` the versions of the
+    /// last build and of the last frame DRAWN after one. (-1, -1, -1) when it cannot be reached.
+    private func stageBeacons() -> (built: Int, builtVersion: Int, drawnVersion: Int) {
         let base = ProcessInfo.processInfo.environment["BLOX_API"] ?? "http://127.0.0.1:8099"
-        guard let url = URL(string: base + "/stage") else { return -1 }
+        guard let url = URL(string: base + "/stage") else { return (-1, -1, -1) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 4
-        var count = -1
+        var count = -1, built = -1, drawn = -1
         let done = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: request) { data, _, _ in
             if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let n = json["count"] as? Int { count = n }
+               let n = json["count"] as? Int, let b = json["built"] as? Int, let d = json["drawn"] as? Int {
+                count = n; built = b; drawn = d
+            }
             done.signal()
         }.resume()
         _ = done.wait(timeout: .now() + 6)
-        return count
+        return (count, built, drawn)
     }
 
     /// Wait until the app has built at least two figures (the first look, then the copied skin's
@@ -714,7 +740,11 @@ final class SalBloxShots: XCTestCase {
             sleep(2)
             let now = stageBeacons()
             if now != last { last = now; still = Date(); continue }
-            if now >= minCount, Date().timeIntervalSince(still) >= quiet { return true }
+            // A build with no frame drawn after it means the main run loop is still inside the dress
+            // (the display link lives on it), and a query into that window times out — run 44's
+            // beacons stopped at 18:31:29 while the app did not draw again until 18:32:23.
+            if now.built >= minCount, now.drawnVersion >= now.builtVersion, now.builtVersion >= 0,
+               Date().timeIntervalSince(still) >= quiet { return true }
         }
         return false
     }

@@ -52,7 +52,15 @@ TYPES = {".png": "image/png", ".json": "application/json", ".obj": "text/plain",
 
 # How many figures the app has built (`POST /stage` from `Probe.stage`), so the test can wait for the
 # builds to STOP instead of sleeping a number that is only right on a quiet runner.
-STAGE = {"count": 0, "last": None}
+STAGE = {"count": 0, "ticks": 0, "built": -1, "drawn": -1}
+
+
+def stage_state():
+    """What the lane polls: how many figures were built, and the versions of the last build and of
+    the last frame DRAWN after one. A build with no frame drawn yet means the main run loop is still
+    inside the dress — the window in which every UI query and every screenshot times out."""
+    return {"count": STAGE["count"], "ticks": STAGE["ticks"],
+            "built": STAGE["built"], "drawn": STAGE["drawn"]}
 
 
 def read(name):
@@ -94,7 +102,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if asked.path == "/stage":
             # Quiet: the lane polls this every 2 s for minutes, and a request line per poll would
             # bury the `wear:` line the report is read for.
-            return self.reply(200, {"count": STAGE["count"], "last": STAGE["last"]}, log=False)
+            return self.reply(200, stage_state(), log=False)
         if asked.path == "/me":
             return self.reply(200, read("me.json"))
         if asked.path == "/me/wardrobe":
@@ -141,14 +149,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0) or 0)
             raw = self.rfile.read(n) if n else b""
             try:
-                version = (json.loads(raw or b"{}") or {}).get("v")
+                said = json.loads(raw or b"{}") or {}
             except ValueError:
-                version = None
-            STAGE["count"] += 1
-            STAGE["last"] = version
-            sys.stdout.write("stage: figure built v%s (#%d)\n" % (version, STAGE["count"]))
+                said = {}
+            version, drew = said.get("v"), bool(said.get("tick"))
+            if drew:
+                STAGE["ticks"] += 1
+                STAGE["drawn"] = version
+            else:
+                STAGE["count"] += 1
+                STAGE["built"] = version
+            sys.stdout.write("stage: %s v%s (built %d, drawn %d)\n"
+                             % ("a frame drawn for" if drew else "figure built",
+                                version, STAGE["count"], STAGE["ticks"]))
             sys.stdout.flush()
-            return self.reply(200, {"count": STAGE["count"], "last": version})
+            return self.reply(200, stage_state())
         if asked.path != "/look":
             return self.reply(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length", 0) or 0)

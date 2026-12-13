@@ -1585,6 +1585,7 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
     var stage: AvatarStage3D?
     var angle: Float = 0
     var shownVersion = -1            // which store.modelVersion the view already shows
+    var tickedVersion = -2           // the version whose first frame has been reported to the lane
     var touching = false
     var zoom: Float = 1
     private var last: TimeInterval = 0
@@ -1602,6 +1603,12 @@ final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDel
 
     func renderer(_ r: SCNSceneRenderer, updateAtTime time: TimeInterval) {
         guard let stage else { return }
+        // The first frame drawn after a dress, reported once per version: the shots lane waits for it
+        // before it asks the accessibility tree anything (a query into a re-dress times out).
+        if tickedVersion != shownVersion {
+            tickedVersion = shownVersion
+            Probe.tick(shownVersion)
+        }
         let dt = last > 0 ? Float(min(max(time - last, 0), 0.1)) : 0
         last = time
         if dawn == 0 { dawn = time }
