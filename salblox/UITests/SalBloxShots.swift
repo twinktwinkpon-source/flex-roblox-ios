@@ -97,14 +97,18 @@ final class SalBloxShots: XCTestCase {
             let c = app.screenshot()
             shot("03 idle c")
 
-            // «Стоит в R6, анимации нет» is settled by watching the figure for a few seconds, not by
-            // two frames a breath apart: the stance's lean runs at 0.55 rad/s (one cycle is 11.4 s)
-            // and the breath at 1.6 rad/s, so a 2.6 s pair catches the head in almost the same place
-            // in its swing (run 38: 1.3 % of the band). This fourth frame is ~8 s after the first —
-            // near the far end of the lean — and it is what proves the POSE CHANGES from pixels.
-            sleep(5); usleep(400_000)
-            let wide = app.screenshot()
+            // «Стоит в R6, анимации нет» is settled by watching the figure, not by two frames a breath
+            // apart. The lean runs at 0.55 rad/s — 11.4 s a cycle — so a 2.6 s pair reads 0.7–1.3 % of
+            // the band, and run 40's "8 s" frame read 1.7 % because 10.6 s is one WHOLE cycle: the
+            // pose had come back to where it started. Two more frames ~2.8 s apart (a quarter cycle)
+            // give four samples half a cycle wide; the travel is the spread of the head's own centre
+            // across them, which no single gap can alias to zero.
+            sleep(2); usleep(800_000)
+            let d = app.screenshot()
             shot("03b idle wide")
+            sleep(2); usleep(800_000)
+            let e = app.screenshot()
+            shot("03c idle wide 2")
 
             let first = pixelDiff(a, b, region: band)
             let long = pixelDiff(a, c, region: band)
@@ -189,19 +193,29 @@ final class SalBloxShots: XCTestCase {
                 } else {
                     note("head sway: no ink in the crown region — nothing to measure there")
                 }
-                // …and across the wide frame, which is the one that has to show a MOVING pose: a head
-                // that is in the same place 8 s later, while the rest of the figure's band changes, is
-                // the frozen stance the owner called R6, whatever the probe's own math says.
-                if let ha = headCentre(a, region: crownBand), let hw = headCentre(wide, region: crownBand) {
-                    let travel = abs(ha - hw) / (Double(band.height) / 3) * 100
-                    let spanned = pixelDiff(a, wide, region: band)
+                // …and across the four frames, which is what has to show a MOVING pose: a head that
+                // keeps the same centre over half a lean cycle is the frozen stance the owner called
+                // R6, whatever the probe's own sweep says. The centres are printed in band pixels so
+                // the number can be checked against the pictures.
+                let samples: [(String, XCUIScreenshot)] = [("a", a), ("b", b), ("c", c), ("d", d), ("e", e)]
+                var centres: [String] = [], values: [Double] = []
+                for (name, frame) in samples {
+                    if let cx = headCentre(frame, region: crownBand) {
+                        centres.append(String(format: "%@ %.1f", name, cx))
+                        values.append(cx)
+                    }
+                }
+                if let lo = values.min(), let hi = values.max(), values.count >= 3 {
+                    let travel = (hi - lo) / (Double(band.height) / 3) * 100
+                    let spanned = pixelDiff(a, e, region: band)
                     let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
-                    note(String(format: "head across 8 s: %.1f %% of the band (the whole band moved %.1f %%) — the pose changes between frames, not only the pixels", travel, share))
-                    if travel < 2 && share >= 6 {
-                        problems.append(String(format: "the head sits still across 8 s (%.1f %% of the band) while the figure's band moves %.1f %% — that is the frozen stance the owner called R6", travel, share))
+                    note(String(format: "head across %d frames (band px: %@): travel %.1f px = %.1f %% of the band, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
+                                values.count, centres.joined(separator: ", "), hi - lo, travel, share))
+                    if travel < 4 {
+                        problems.append(String(format: "the head barely moves across %.1f s (%.1f px = %.1f %% of the band, centres %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
                     }
                 } else {
-                    note("head across 8 s: no ink in the crown region — nothing to measure there")
+                    note("head across frames: no ink in the crown region of enough frames — nothing to measure there")
                 }
             } else {
                 problems.append("no silhouette found in the avatar band: the ink rows could not be measured")
