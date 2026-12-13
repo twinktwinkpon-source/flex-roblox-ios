@@ -1365,7 +1365,7 @@ enum AvatarScene {
 
     /// The figure as one piece of geometry, no bone tree — what the editor shows when the rig cannot
     /// be guaranteed to hold the parts together. It cannot tear: nothing is bound, and the only
-    /// motion is `Idle.pose` on the root (the 3.8 % breath and the 2.6° lean at the soles). The owner's
+    /// motion is `Idle.pose` on the root (the 4.0 % breath and the 3.8° lean at the soles). The owner's
     /// rule for this: "лучше простое и целое, чем рваное".
     private static func staticFigure(_ stage: AvatarStage3D, model: AvatarModel, binding: RigBinding?) {
         for child in stage.body.childNodes { child.removeFromParentNode() }
@@ -1500,14 +1500,21 @@ enum AvatarScene {
 /// lean turns the body about its soles and the head travels 6–8 % of the height while the feet stay put.
 enum Idle {
     /// ± share of the figure's height, as a uniform scale about its centre: the breath.
-    static let breath: Float = 0.038
+    static let breath: Float = 0.040
     /// A body's sway: a lean of this many degrees about the soles, slow (one full shift every ~11 s)
-    /// so it reads as standing, not swaying. 3.2° is what puts the head at 6–7 % of the height — the
-    /// number the owner asked for — because the Head node sits at 0.58 of the figure's height and the
-    /// travel is 2 · 0.58 · sin(3.2°) = 6.5 %.
-    static let swayDeg: Float = 3.2
-    /// The weight shift that goes with it: this share of the figure's width, side to side.
-    static let swayOfWidth: Float = 0.03
+    /// so it reads as standing, not swaying.
+    ///
+    /// Run 34 measured 4.51 % of head travel for 3.2°, not the 6.5 % the arithmetic on paper promised,
+    /// and the reason was the weight shift: `swayOfWidth` slides the turn-table one way while the lean
+    /// tilts the head the other, and at the head both are ~0.23 units of x — they were cancelling, so
+    /// only their difference (2.48 %) reached the screen. The lean is the part a viewer reads, so it is
+    /// the whole sway now (3.8° · 4.09 units of lever = 7.0 % of the height, soles planted) and the
+    /// bulk shift is down to a trace. Measured, not asserted: `stance: idle` in `probe.log` prints it.
+    static let swayDeg: Float = 3.8
+    /// The weight shift that goes with it: this share of the figure's width, side to side. Kept small —
+    /// it is the one term that moves the whole figure, soles included, and above ~1 % it cancels the
+    /// lean at head height instead of adding to it.
+    static let swayOfWidth: Float = 0.006
     static let breathRate: Float = 1.6
     static let swayRate: Float = 0.55
 
@@ -1538,7 +1545,7 @@ enum Idle {
 ///
 /// A real idle is never perfectly still, and the clip alone was: 0.002 of a model unit on a head that
 /// is 5.6 units off the floor is a tenth of a pixel on a phone. `Idle.pose` adds the two motions a
-/// standing body actually makes — a 2.5 % breath and a 1.2° weight shift — slowly enough to read as
+/// standing body actually makes — a breath and a lean at the soles — slowly enough to read as
 /// standing rather than swaying.
 final class Breather: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
     var stage: AvatarStage3D?

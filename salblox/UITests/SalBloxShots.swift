@@ -374,19 +374,40 @@ final class SalBloxShots: XCTestCase {
                         //     slot it has to ask for that leg only, and the torso, the arms and the other
                         //     leg stay as they were. `probe.log` then carries the app's own line
                         //     (`part: bundle 244 as Left Leg only — wear part=30, …`) and the service's
-                        //     answer (`wear: bundle 244 part=LeftLeg → asset 77518696 (type 30)`), which is
+                        //     answer (`wear: bundle 244 part=30 -> asset 77518696 (type 30)`), which is
                         //     how the owner sees the leg without opening the phone's container.
+                        //
+                        //     Run 34 got as far as "6 items offered" and tapped nothing: the sheet rests
+                        //     with its first row half under the tab bar (the tile began at y=763 in an 874
+                        //     screen, 190 pt tall), and `isHittable` must never be asked off screen. So the
+                        //     sheet is raised with the handle the owner drags, and the tap takes the first
+                        //     tile that is fully inside the window — the mechanism is what is on trial
+                        //     here, and the note names which package was used.
                         let packages = app.buttons.matching(identifier: "catalogItem")
-                        let row = packages.firstMatch
                         let window = app.windows.firstMatch.frame
-                        if row.waitForExistence(timeout: 15), row.frame.height > 1,
-                           row.frame.minY > window.minY + 40, row.frame.maxY < window.maxY - 40 {
-                            note("left leg: tapping \"\(row.label)\" — the probe log names the part it sent")
+                        func pickable() -> XCUIElement? {
+                            packages.allElementsBoundByIndex.first { tile in
+                                let f = tile.frame
+                                return f.height > 1 && f.minY > window.minY + 40 && f.maxY < window.maxY - 40
+                            }
+                        }
+                        var row = pickable()
+                        if row == nil, any("sheetHandle").exists {
+                            let grab = any("sheetHandle").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                            grab.press(forDuration: 0.2, thenDragTo: grab.withOffset(CGVector(dx: 0, dy: -300)),
+                                       withVelocity: .fast, thenHoldForDuration: 0.05)
+                            sleep(2)
+                            row = pickable()
+                            note("left leg: the row sat under the tab bar — raised the sheet, row now \(r(row?.frame ?? .zero))")
+                        }
+                        if let row {
+                            let names = packages.allElementsBoundByIndex.prefix(4).map(\.label).joined(separator: " | ")
+                            note("left leg: tapping \"\(row.label)\" (row: \(names)) — the probe log names the part it sent")
                             row.tap()
                             sleep(8)
                             shot("06c one leg only")
                         } else {
-                            note("left leg: no package on the row to tap (first row \(r(row.frame)))")
+                            problems.append("the Left Leg slot has a shelf but no tile could be tapped — the one-part wear is unproven")
                         }
                     } else if empty.exists {
                         problems.append("the Left Leg slot offers nothing: neither a leg asset nor a body package is pickable there")
