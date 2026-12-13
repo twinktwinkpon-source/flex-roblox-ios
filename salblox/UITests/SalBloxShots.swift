@@ -14,7 +14,7 @@ final class SalBloxShots: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true          // a failed check must not cost the screenshots
-        var args = ["-uitest", "-uitest-me"]
+        var args = ["-uitest", "-uitest-me", "-autodraw"]
         if let me = ProcessInfo.processInfo.environment["BLOX_ME"], !me.isEmpty {
             args += ["-uitest-user", me]
         } else {
@@ -35,6 +35,11 @@ final class SalBloxShots: XCTestCase {
         if let copy = ProcessInfo.processInfo.environment["BLOX_COPY"], !copy.isEmpty {
             args += ["-uitest-copy", copy]
         }
+        // `-autodraw` on purpose. Under `-uitest` the app refuses to draw a try-on by itself
+        // (`Store.drawsOnItsOwn`), and that made the one-part wear unreachable in this lane: run 36
+        // printed `part: bundle 192 as Left Leg only — wear part=30` and sent NOTHING, so `06c one
+        // leg only` was a picture of a tile, not of a leg. The lane is the owner's phone here — it
+        // taps a leg and the figure has to be re-drawn wearing it, which is what this flag allows.
         // The service the lane talks to. It used to be one box on the open internet
         // (`BloxAPI` in Info.plist), and since that box went down every frame of every build was
         // lost to it — run 35's probe.log says only `copying Stickmasterluke failed: Couldn't reach
@@ -414,9 +419,25 @@ final class SalBloxShots: XCTestCase {
                         if let row {
                             let names = packages.allElementsBoundByIndex.prefix(4).map(\.label).joined(separator: " | ")
                             note("left leg: tapping \"\(row.label)\" (row: \(names)) — the probe log names the part it sent")
+                            // The figure has to RE-DRAW wearing that one leg: the tap is only a trial
+                            // until the app asks the service for the outfit (`POST /look` with
+                            // `part: 30`) and installs what comes back. Run 36 printed the part line
+                            // and never sent the request, and `06c` was a picture of a tile — so the
+                            // frame before and the frame after are measured now.
+                            let wornBefore = app.screenshot()
                             row.tap()
-                            sleep(8)
+                            sleep(16)
                             shot("06c one leg only")
+                            let wornAfter = app.screenshot()
+                            let figure = mounted.frame.insetBy(dx: 6, dy: 6)
+                            let worn = pixelDiff(wornBefore, wornAfter, region: figure)
+                            if worn.total > 0 {
+                                let share = Double(worn.changed) / Double(worn.total)
+                                note(String(format: "left leg: the figure re-dressed on the tap — %.1f %% of the avatar band changed (one leg, the rest of the body kept)", share * 100))
+                                if share < 0.02 {
+                                    problems.append(String(format: "the one-part wear was asked for but the figure never re-dressed (%.1f %% of the band changed)", share * 100))
+                                }
+                            }
                         } else {
                             problems.append("the Left Leg slot has a shelf but no tile could be tapped — the one-part wear is unproven")
                         }
