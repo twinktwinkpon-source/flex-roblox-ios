@@ -56,17 +56,21 @@ final class SalBloxShots: XCTestCase {
         note("service \(ProcessInfo.processInfo.environment["BLOX_API"] ?? "http://127.0.0.1:8099") — the captured answers the workflow serves on the runner")
         XCTAssertTrue(app.buttons["tab-Me"].waitForExistence(timeout: 60), "the tab bar came up")
 
-        // The runner is a two-core Intel VM drawing Metal in software: the first wear parses a 5 MB
-        // OBJ on top of the shelf's first paint, and a query fired into that storm dies with
-        // "Timed out while evaluating UI query". Let the first scene settle before asking.
-        sleep(8)
+        // The runner is a two-core Intel VM drawing Metal in software: the first wear fetches and
+        // parses a 5 MB OBJ (measured on run 39: 8.3 s fetch + 14.9 s parse, 34 s to the stage) on
+        // top of the shelf's first paint, and ANY query fired into that storm dies with
+        // "Failed to get matching snapshots: main thread busy for 30.0 s" — run 39 lost the whole
+        // frame set at the first `avatar3D` query, 39 s into the launch. A frame pair cannot be
+        // photographed before there is a figure, so wait the parse out and then ask: 60 s from the
+        // tab bar covers the worst measured first wear twice over.
+        sleep(60)
 
         // 1. The living character. The model has no skeleton, so the idle is node motion: the whole
         //    figure turns 1.2°/s, rolls ±2° about the chest, scales ±1.5 % and drifts sideways.
         //    Two frames 1.2 s apart must move real pixels inside the SceneKit view itself; 0 means
         //    the renderer never ticked (probe.log carries the "idle: N ticks in …" line either way).
         let mounted = any("avatar3D")
-        if mounted.waitForExistence(timeout: 120) {
+        if mounted.waitForExistence(timeout: 180) {
             // The lane launches with the owner's own copy (`-uitest-copy`): the first look installs,
             // then the copied skin's look arrives with its own stance and the stage re-dresses. Frames
             // taken inside that photograph a transition, so wait for the look to change and then for
