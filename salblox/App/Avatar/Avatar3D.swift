@@ -1200,14 +1200,29 @@ enum AvatarScene {
                   " y \(String(format: "%.3f", travel.y)) over \(String(format: "%.1f", stage.duration)) s" +
                   " = \(String(format: "%.2f", clipHead)) % of a \(String(format: "%.1f", height))-unit figure," +
                   " lean \(String(format: "%.2f", lean))°")
+        // The owner's unit, and his band: 6–8 % of the height is a stance a phone reads as alive,
+        // 15 % is a dance. A build used to answer "VISIBLE" from 0.5 %, which is how a 3.16 % statue
+        // shipped as a fix; the line now says where the number sits against the band itself.
+        let reach = max(clipHead, idleHead)
+        let band = Idle.band
+        let verdict: String
+        if reach < band.lowerBound {
+            verdict = String(format: "UNDER the %.0f–%.0f %% band by %.2f — that is the «стоит вкопанным» a phone shows",
+                             band.lowerBound, band.upperBound, band.lowerBound - reach)
+        } else if reach > band.upperBound {
+            verdict = String(format: "OVER the %.0f–%.0f %% band by %.2f (a stance, not a dance — %.0f %% is the ceiling)",
+                             band.lowerBound, band.upperBound, reach - band.upperBound, Idle.ceiling)
+        } else {
+            verdict = String(format: "inside the %.0f–%.0f %% band the owner asked for, %.0f %% under the dance ceiling",
+                             band.lowerBound, band.upperBound, Idle.ceiling - reach)
+        }
         Probe.say("stance: idle — head moves \(String(format: "%.2f", idleHead)) % of the height" +
                   " (x \(String(format: "%.2f", idleSpread.x / height * 100))," +
                   " y \(String(format: "%.2f", idleSpread.y / height * 100))," +
                   " z \(String(format: "%.2f", idleSpread.z / height * 100));" +
                   " breath ±\(String(format: "%.1f", Idle.breath * 100)) %, a lean of ±" +
                   "\(String(format: "%.1f", Idle.swayDeg))° at the soles, weight shift ±" +
-                  "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width, over 24 s of clock) → " +
-                  (max(clipHead, idleHead) >= 0.5 ? "VISIBLE" : "BLIND (under 0.5 %)"))
+                  "\(String(format: "%.1f", Idle.swayOfWidth * 100)) % of the width, over 24 s of clock) → " + verdict)
     }
 
     private static func build(binding: RigBinding, rig: [AvatarRig.Bone], model: AvatarModel,
@@ -1517,6 +1532,17 @@ enum Idle {
     static let swayOfWidth: Float = 0.006
     static let breathRate: Float = 1.6
     static let swayRate: Float = 0.55
+
+    /// The band the owner named in build 64's report: the head must travel 6–8 % of the figure's
+    /// height, and 15 % is where a stance starts to read as a dance. The `stance: idle` line marks
+    /// the measurement against this band, so a build says "inside" or by how much it misses —
+    /// measured offline on six real avatars by replaying `RigBinder.bind` and this pose
+    /// (`rigwork/stance_offline.py`): 6.94 % (Stickmasterluke, the lane's copied skin), 8.81
+    /// (Roblox), 8.48 (Loleris), 9.07 (Den_S), 8.53 (Gusmanak), 8.78 (Shedletsky) at these numbers,
+    /// and 5.7–7.5 % for the 3.2° lean that measured 4.51 % in run 34 and read as bolted down.
+    static let band: ClosedRange<Float> = 6...8
+    /// Past this the "idle" is a dance; the shots lane uses the same number as its backstop.
+    static let ceiling: Float = 15
 
     static func pose(_ stage: AvatarStage3D, clock: Float) {
         let scale = 1 + breath * sin(clock * breathRate)
