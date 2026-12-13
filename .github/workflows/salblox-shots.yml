@@ -16,6 +16,10 @@ on:
 permissions:
   contents: write
 
+# Retries: run 45 never started — the runner's accessibility daemon did not load for the app under
+# test ("Timed out waiting for AX loaded notification"), which is the machine, not this lane. With
+# no token on the box a `workflow_dispatch` is out of reach, so the lane is re-triggered from here.
+
 jobs:
   shots:
     runs-on: macos-15-intel
