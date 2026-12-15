@@ -235,18 +235,19 @@ final class SalBloxShots: XCTestCase {
                                           width: headRect.width, height: boxH * 0.15)
                     note("figure box: columns \(box.x0)…\(box.x1) of \(Int(band.width / 3)), rows \(box.y0)…\(box.y1) at 1/3 scale — the run that moved")
                     let samples: [(String, XCUIScreenshot)] = [("a", a), ("b", b), ("c", c), ("d", d), ("e", e)]
-                    var centres: [String] = [], leans: [Double] = [], feet: [Double] = []
+                    // The head's shift is measured by matching the head window against frame a, not
+                    // by an ink centroid: a centroid inside a window fitted to the figure is pinned by
+                    // whatever is clipped at its edges — run 49 read 1.9 % of the height for a pose
+                    // the probe measures at 6.75 %, while cross-correlation of the same frames reads
+                    // ~9 %. bestShift answers in points.
+                    var lines: [String] = [], leans: [Double] = [], feet: [Double] = []
                     for (name, frame) in samples {
-                        guard let hc = headCentre(frame, region: headRect, scale: 3),
-                              let fc = headCentre(frame, region: footRect, scale: 3) else { continue }
-                        // headCentre at scale 3 answers in the screenshot's OWN pixels (3 per point);
-                        // the box height and the band are in points. Dividing here keeps every
-                        // number below in points: the old report compared 3x px with points and
-                        // printed a 6.0 % lean as 17.9 % of the figure, over the owner's 15 %.
-                        let lean = (hc - fc) / 3
-                        centres.append(String(format: "%@ %+.1f", name, lean))
+                        guard let hs = bestShift(a, frame, region: headRect),
+                              let fs = bestShift(a, frame, region: footRect) else { continue }
+                        let lean = hs - fs
+                        lines.append(String(format: "%@ %+.1f", name, lean))
                         leans.append(lean)
-                        feet.append(fc / 3)
+                        feet.append(fs)
                     }
                     if let lo = leans.min(), let hi = leans.max(), leans.count >= 3 {
                         let travel = (hi - lo) / Double(band.height) * 100
@@ -258,14 +259,13 @@ final class SalBloxShots: XCTestCase {
                         let spanned = pixelDiff(a, e, region: band)
                         let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
                         note(String(format: "head over feet across %d frames (pt: %@): travel %.1f pt = %.1f %% of the band = %.1f %% of the figure's own height, the feet themselves moved %.1f pt, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
-                                    leans.count, centres.joined(separator: ", "), hi - lo, travel, ofFigure, footTravel, share))
+                                    leans.count, lines.joined(separator: ", "), hi - lo, travel, ofFigure, footTravel, share))
                         // A frozen figure leans by nothing at all: the head keeps its column over the
                         // soles frame after frame, however the turntable happens to be turned. The
-                        // stance's own 4.0° lean moves the crown ~10 pt at 3x over half a cycle
-                        // (measured on run 42's five frames), so 2.5 % of the band is a floor noise
-                        // cannot reach.
+                        // stance's own 4.0° lean moves the crown ~10 pt over half a cycle (measured on
+                        // run 42's five frames), so 2.5 % of the band is a floor noise cannot reach.
                         if travel < 2.5 {
-                            problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f pt = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                            problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f pt = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, lines.joined(separator: ", ")))
                         }
                         // …and in the unit the owner reads: under 3 % of the figure is the build-64
                         // statue (it measured 3.16 % of the band, ~7 % of the figure, with no
@@ -892,31 +892,41 @@ final class SalBloxShots: XCTestCase {
         return top >= 0 && bottom > top ? (top, bottom) : nil
     }
 
-    /// The head's own centre in a region, in the region's own `scale`d pixels: the weighted mean
-    /// column of the pixels that stand more than 12/255 out of their own ROW's median. A studio
-    /// backdrop is a vertical gradient — it varies down a column but not across a row — so the row
-    /// median takes it out and what is left is the figure's ink. `inkCols` on the crown read the
-    /// gradient as structure and returned the band's own edges twice, which is how a real 6 % sway
-    /// measured 0.0 %.
+    /// The horizontal shift, in POINTS, that lines `later` up with `earlier` over `region`: a
+    /// brute-force search of ±20 pt evaluated on every third pixel at the screenshot's own resolution.
     ///
-    /// Callers hand it a window that holds the figure and nothing else: at `scale` 1/3 the whole band
-    /// also contains the app's own UI panels, and those are static, so they pin the centroid in place.
-    private func headCentre(_ image: XCUIScreenshot, region: CGRect, scale: CGFloat = 1.0 / 3) -> Double? {
-        guard let g = gray(image, region: region, scale: scale), !g.isEmpty else { return nil }
-
+    /// The idle's lean is a rigid sideways move of the whole figure about the soles, so matching the
+    /// head window against the first frame reads the lean itself — a pixel that belongs to the head
+    /// ends up one shift away. An ink centroid does not: inside a window fitted to the figure its
+    /// edges clip whatever swings out, which is why run 49 reported 1.9 % of the height for a pose
+    /// `stance: idle` measures at 6.75 % and this reads ~9 %.
+    private func bestShift(_ earlier: XCUIScreenshot, _ later: XCUIScreenshot, region: CGRect, maxPt: CGFloat = 20) -> Double? {
+        let scale: CGFloat = 3
+        guard let ga = gray(earlier, region: region, scale: scale),
+              let gb = gray(later, region: region, scale: scale), !ga.isEmpty else { return nil }
         let w = max(Int(region.width * scale), 2), h = max(Int(region.height * scale), 2)
-        guard w * h <= g.count else { return nil }
-        var sum = 0.0, weight = 0.0
-        for y in 0..<h {
-            var row = [Int](repeating: 0, count: w)
-            for x in 0..<w { row[x] = Int(g[y * w + x]) }
-            let median = row.sorted()[w / 2]
-            for x in 0..<w {
-                let d = abs(row[x] - median)
-                if d > 12 { sum += Double(x) * Double(d); weight += Double(d) }
+        guard w * h <= min(ga.count, gb.count) else { return nil }
+        let maxS = Int(maxPt * scale)
+        guard w > 2 * maxS + 8, h > 2 else { return nil }
+        var bestValue = Double.greatestFiniteMagnitude, bestS = 0
+        for s in -maxS...maxS {
+            var total = 0.0, n = 0
+            var y = 0
+            while y < h {
+                var x = maxS
+                while x < w - maxS {
+                    total += Double(abs(Int(ga[y * w + x]) - Int(gb[y * w + x + s])))
+                    n += 1
+                    x += 3
+                }
+                y += 3
+            }
+            if n > 0 {
+                let v = total / Double(n)
+                if v < bestValue { bestValue = v; bestS = s }
             }
         }
-        return weight > 0 ? sum / weight : nil
+        return Double(bestS) / Double(scale)
     }
 
     /// The figure's own box inside the band, in the 1/3-scale pixels the pixel helpers use: the
