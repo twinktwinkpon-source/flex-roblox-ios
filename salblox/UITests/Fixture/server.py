@@ -26,13 +26,13 @@ stance — the fixture only stands in for the network, never for the drawing.
 The lane's file is `tools/shots_fixture.log`-shaped: one line per request, so a build that gets no
 frames says which request the app never made.
 """
+import hashlib
 import http.server
 import json
 import os
 import sys
 import time
 import urllib.parse
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -225,18 +225,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.reply(200, open(full, "rb").read(), kind)
 
     def proxy_image(self, raw):
-        """The phone cannot open tr.rbxcdn.com; on the runner this box can, and the capture kept the
-        real links. Only Roblox's own image hosts are fetched, like the real service's /img."""
+        """The phone cannot open tr.rbxcdn.com; the lane replays the pictures it captured, from
+        `data/img/<sha1 of the url>.bin`, like the real service's /img.
+
+        It used to fetch rbxcdn live, and a run where DNS died mid-test left five slow `/img`
+        connections holding the app's six-connection pool: the Left Leg shelf's two `/search`
+        calls then timed out at 20 s each without ever reaching this server (run 48: `slot: Left
+        Leg — 0 pickable … 40825 ms`). A replay that answers locally cannot do that."""
         host = (urllib.parse.urlparse(raw).hostname or "").lower()
         if host not in ("tr.rbxcdn.com", "thumbnails.roblox.com"):
             return self.reply(403, {"error": "only Roblox pictures"})
-        try:
-            req = urllib.request.Request(raw, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                body, kind = r.read(), r.headers.get("Content-Type", "image/png")
-        except Exception as e:                                    # noqa: BLE001 — one dead tile
-            return self.reply(404, {"error": "picture failed: %r" % (e,)})
-        return self.reply(200, body, kind)
+        key = hashlib.sha1(raw.encode()).hexdigest()
+        path = os.path.join(DATA, "img", key + ".bin")
+        if os.path.isfile(path):
+            return self.reply(200, open(path, "rb").read(), "image/png")
+        # Not captured: answer at once. Waiting on a dead host is what starved the search calls;
+        # a missing picture is already reported by the app's own `picture: FAILED` line.
+        return self.reply(404, {"error": "picture not in the capture"})
 
 
 if __name__ == "__main__":

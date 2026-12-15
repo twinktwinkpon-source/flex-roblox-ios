@@ -239,9 +239,14 @@ final class SalBloxShots: XCTestCase {
                     for (name, frame) in samples {
                         guard let hc = headCentre(frame, region: headRect, scale: 3),
                               let fc = headCentre(frame, region: footRect, scale: 3) else { continue }
-                        centres.append(String(format: "%@ %+.1f", name, hc - fc))
-                        leans.append(hc - fc)
-                        feet.append(fc)
+                        // headCentre at scale 3 answers in the screenshot's OWN pixels (3 per point);
+                        // the box height and the band are in points. Dividing here keeps every
+                        // number below in points: the old report compared 3x px with points and
+                        // printed a 6.0 % lean as 17.9 % of the figure, over the owner's 15 %.
+                        let lean = (hc - fc) / 3
+                        centres.append(String(format: "%@ %+.1f", name, lean))
+                        leans.append(lean)
+                        feet.append(fc / 3)
                     }
                     if let lo = leans.min(), let hi = leans.max(), leans.count >= 3 {
                         let travel = (hi - lo) / Double(band.height) * 100
@@ -252,15 +257,15 @@ final class SalBloxShots: XCTestCase {
                         let footTravel = (feet.max() ?? 0) - (feet.min() ?? 0)
                         let spanned = pixelDiff(a, e, region: band)
                         let share = spanned.total > 0 ? Double(spanned.changed) / Double(spanned.total) * 100 : 0
-                        note(String(format: "head over feet across %d frames (3x px: %@): travel %.1f px = %.1f %% of the band = %.1f %% of the figure's own height, the feet themselves moved %.1f px (planted), %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
+                        note(String(format: "head over feet across %d frames (pt: %@): travel %.1f pt = %.1f %% of the band = %.1f %% of the figure's own height, the feet themselves moved %.1f pt, %.1f %% of the band's pixels changed — the pose changes between frames, not only the breathing",
                                     leans.count, centres.joined(separator: ", "), hi - lo, travel, ofFigure, footTravel, share))
                         // A frozen figure leans by nothing at all: the head keeps its column over the
                         // soles frame after frame, however the turntable happens to be turned. The
-                        // stance's own 4.0° lean moves the crown ~10 px at 3x over half a cycle
+                        // stance's own 4.0° lean moves the crown ~10 pt at 3x over half a cycle
                         // (measured on run 42's five frames), so 2.5 % of the band is a floor noise
                         // cannot reach.
                         if travel < 2.5 {
-                            problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f px at 3x = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
+                            problems.append(String(format: "the head does not move over the feet across %.1f s (%.1f pt = %.1f %% of the band, leaning %@) — that is the frozen stance the owner called R6", 8.4, hi - lo, travel, centres.joined(separator: ", ")))
                         }
                         // …and in the unit the owner reads: under 3 % of the figure is the build-64
                         // statue (it measured 3.16 % of the band, ~7 % of the figure, with no
