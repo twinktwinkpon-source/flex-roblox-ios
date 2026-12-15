@@ -126,3 +126,5 @@ jobs:
           files: salblox-shots.zip
 
 # re-run: the previous publish step failed on the release upload itself, the test had already passed
+# re-run: run 47 died synthesizing the sheet drag (Timed out while synthesizing event — the Intel
+# runner starving software Metal right after the 5 MB parse); the app code is unchanged.
